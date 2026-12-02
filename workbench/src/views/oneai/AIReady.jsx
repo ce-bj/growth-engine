@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { readyData } from './readyData.js'
 import ProductDetailGap from './ProductDetailGap.jsx'
+import { generateFaqs, getFaqs, planFaqGenerate, subscribeFaqs } from './faqStore.js'
+import { getPdpReadyState, subscribePdpReadyState } from './pdpReadyStore.js'
+import { setOptimizeDone } from './readyRecheckStore.js'
 import './ready.css'
 
 const S = {
@@ -49,6 +52,52 @@ const ICONS = {
 }
 
 const STATUS_TEXT = { pending: '检测中', ready: '已就绪', warn: '需关注' }
+const HTTPS_INSTALL_URL = 'https://new2024070216590098191.fastindexs.com/npmanager/manage/domain/'
+
+function attentionChecks(source, schemaReady) {
+  return source.map((item) => {
+    if (item.code === 'llms') {
+      return {
+        ...item,
+        status: 'warn',
+        note: '网站上线后才可生成、上传和预览',
+        detail: { ...item.detail, props: { ...item.detail.props, prelaunch: true } },
+      }
+    }
+    if (item.code === 'schema') {
+      const rows = item.detail.props.rows.map((row) => ({ ...row, configured: schemaReady }))
+      return {
+        ...item,
+        status: schemaReady ? 'ready' : 'warn',
+        note: schemaReady ? '核心页面 Schema 已一键配置' : '核心页面 Schema 尚未配置',
+        detail: { ...item.detail, props: { ...item.detail.props, rows, showBatch: !schemaReady } },
+      }
+    }
+    if (item.code === 'opengraph') {
+      return {
+        ...item,
+        status: 'warn',
+        note: '分享标题、描述、图片尚未配置',
+        detail: {
+          ...item.detail,
+          props: {
+            checks: item.detail.props.checks.map((check) => ({ ...check, ok: false, text: '未配置', action: '' })),
+          },
+        },
+      }
+    }
+    if (item.code === 'https') {
+      return {
+        ...item,
+        status: 'warn',
+        hasDetail: true,
+        note: '尚未安装 SSL 证书，全站未启用 HTTPS',
+        detail: { type: 'https', props: { installUrl: HTTPS_INSTALL_URL } },
+      }
+    }
+    return item
+  })
+}
 const ROBOTS = [
   { name: 'GPTBot', ua: 'GPTBot' },
   { name: 'ClaudeBot', ua: 'ClaudeBot' },
@@ -69,6 +118,21 @@ function hasDiagnosed() {
     return false
   }
 }
+const IGNORE_REASONS = [
+  { id: 'keep', label: '客户确认保留原内容，不修改' },
+  { id: 'manual', label: '已在页面或后台手动修改，待重检验证' },
+  { id: 'mismatch', label: 'AI 建议与页面实际情况不符' },
+  { id: 'missing', label: '客户暂未提供相关资料/素材' },
+  { id: 'skip', label: '客户暂不需要展示该类内容' },
+  { id: 'later', label: '客户将在上线后自行处理' },
+  { id: 'other', label: '其他原因' },
+]
+
+function reasonText(reason) {
+  if (!reason) return ''
+  return reason.note ? `${reason.label}。${reason.note}` : reason.label
+}
+
 const STEP_MS = 700
 const STEP_TAIL = 400
 const CONTENT_SCAN = [
@@ -76,6 +140,21 @@ const CONTENT_SCAN = [
   { code: 'readable', duration: 5600, steps: ['检查 FAQ 与图片说明', '诊断产品详情页', '检查营销化表达'] },
   { code: 'trust', duration: 2800, steps: ['查找资质证书', '查找客户案例', '整理待补充项'] },
 ]
+const CONTENT_RECHECK_LOCKED = '还有待处理项。优化或忽略完成后，才能重新检测。'
+const CONTENT_RECHECK_READY = '待处理项已全部处理，可以重新检测。'
+const CONTENT_RECHECK_CONFIRM = '重新检测会按最新页面重新评估全部 8 项内容，此前已忽略的项若仍有问题将重新检出（原忽略记录会重置），确认重检？'
+
+function pdpSignature(snap) {
+  return JSON.stringify({
+    supplied: snap?.supplied || {},
+    optimized: snap?.optimized || {},
+    aiPassed: snap?.aiPassed || {},
+  })
+}
+
+function faqSignature(list) {
+  return JSON.stringify(list || [])
+}
 
 function phaseFor(code, scan, now) {
   if (!scan) return null
@@ -357,24 +436,58 @@ function OverviewCard({ tone, icon, title, desc, meta, pill, onClick }) {
   )
 }
 
-function LlmsDetail({ onOpen }) {
+function LlmsDetail({ prelaunch, onPreview, onGenerate, onUpload }) {
+  if (prelaunch) {
+    return (
+      <div className="llms-admin">
+        <p className="llms-alert">llms.txt 要等网站上线后才能生成、上传和预览。</p>
+        <div className="llms-actions">
+          <button type="button" disabled>
+            去预览
+          </button>
+          <button type="button" disabled>
+            一键生成
+          </button>
+          <button type="button" disabled>
+            手动上传
+          </button>
+          <span>仅支持上传txt文件，文件大小不超过10M；</span>
+        </div>
+      </div>
+    )
+  }
   return (
-    <div {...marks(S.check, S.llms)} className="detail-llms">
-      <div {...marks(S.llms)} className="head">
-        <button type="button" className="ready-mini-btn" onClick={onOpen}>
-          查看
+    <div className="llms-admin">
+      <div className="llms-actions">
+        <button type="button" className="is-ghost" onClick={onPreview}>
+          去预览
         </button>
+        <button type="button" className="is-primary" onClick={onGenerate}>
+          一键生成
+        </button>
+        <label className="is-primary">
+          手动上传
+          <input type="file" accept=".txt,text/plain" onChange={onUpload} />
+        </label>
+        <span>仅支持上传txt文件，文件大小不超过10M；</span>
       </div>
     </div>
   )
 }
 
-function SchemaDetail({ rows, regenerating, onOpen, onRegenerate }) {
+function SchemaDetail({ rows, regenerating, showBatch, onOpen, onRegenerate, onBatch }) {
   return (
     <div {...marks(S.check, S.schema)} className="detail-schema">
-      <p {...marks(S.schema)} className="title">
-        核心页面 Schema 配置一览
-      </p>
+      <div className="schema-head">
+        <p {...marks(S.schema)} className="title">
+          核心页面 Schema 配置一览
+        </p>
+        {showBatch ? (
+          <button type="button" className="schema-batch" onClick={onBatch}>
+            一键配置
+          </button>
+        ) : null}
+      </div>
       {rows.map((row) => (
         <div {...marks(S.schema)} key={row.code} className={`row${row.configured ? '' : ' off'}`}>
           <AiIcon scopes={[S.schema]} className="ok" name={row.configured ? 'check-circle' : 'warning'} size={16} />
@@ -388,7 +501,7 @@ function SchemaDetail({ rows, regenerating, onOpen, onRegenerate }) {
             <AiIcon scopes={[S.schema]} name="code" size={14} /> 查看代码
           </button>
           {row.code === 'home' ? (
-            <button {...marks(S.schema)} type="button" className="action" disabled={!!regenerating} onClick={() => onRegenerate(row)}>
+            <button {...marks(S.schema)} type="button" className="action" disabled={!!regenerating || !row.configured} onClick={() => onRegenerate(row)}>
               {regenerating === row.code ? <i className="spin" /> : <AiIcon scopes={[S.schema]} name="refresh" size={14} />}{' '}
               {regenerating === row.code ? '生成中…' : 'AI 重新生成'}
             </button>
@@ -434,12 +547,44 @@ function RobotsDetail({ enabled, onOpen }) {
   )
 }
 
-function OgDetail({ checks }) {
+function HttpsDetail({ ready, installUrl }) {
+  if (ready) {
+    return (
+      <div className="https-box is-ready">
+        <p>SSL 证书已安装，全站已启用 HTTPS。</p>
+        <a href={installUrl} target="_blank" rel="noreferrer">
+          前往后台查看
+        </a>
+      </div>
+    )
+  }
+  return (
+    <div className="https-box">
+      <p>SSL 证书需要单独购买。请提醒客户联系销售购买并安装。如果已经购买，请到后台安装。</p>
+      <a href={installUrl} target="_blank" rel="noreferrer">
+        前往后台安装
+      </a>
+    </div>
+  )
+}
+
+function openOgConfig() {
+  window.dispatchEvent(new CustomEvent('growth-open-portal-seo', { detail: { page: 'tdk' } }))
+}
+
+function OgDetail({ checks, showConfigure }) {
   return (
     <div {...marks(S.check, S.og)} className="detail-og">
-      <p {...marks(S.og)} className="title">
-        Open Graph 标签检查
-      </p>
+      <div {...marks(S.og)} className="og-head">
+        <p {...marks(S.og)} className="title">
+          Open Graph 标签检查
+        </p>
+        {showConfigure ? (
+          <button {...marks(S.og)} type="button" className="og-config" onClick={openOgConfig}>
+            去配置
+          </button>
+        ) : null}
+      </div>
       {checks.map((item) => (
         <div {...marks(S.og)} key={item.code} className={`row ${item.ok ? 'ok' : 'warn'}`}>
           <AiIcon scopes={[S.og]} className="icon" name={item.ok ? 'check-circle' : 'warning'} size={16} />
@@ -460,7 +605,7 @@ function OgDetail({ checks }) {
   )
 }
 
-function CheckList({ items, openMap, onToggle, onDialog, regenerating, onRegenerate }) {
+function CheckList({ items, openMap, onToggle, onDialog, regenerating, onRegenerate, checking, onConfigureSchema, onLlmsPreview, onLlmsGenerate, onLlmsUpload }) {
   return (
     <div {...marks(S.report, S.check)} className="check-list">
       {items.map((item) => {
@@ -477,7 +622,7 @@ function CheckList({ items, openMap, onToggle, onDialog, regenerating, onRegener
                     {item.title}
                   </h3>
                   <span {...marks(S.check)} className={`status ${item.status}`}>
-                    <AiIcon scopes={[S.check]} name={item.status === 'ready' ? 'check-circle' : 'warning'} size={12} /> {STATUS_TEXT[item.status]}
+                    {checking ? <i className="spin" /> : <AiIcon scopes={[S.check]} name={item.status === 'ready' ? 'check-circle' : 'warning'} size={12} />} {checking ? '检测中' : STATUS_TEXT[item.status]}
                   </span>
                 </div>
                 <p {...marks(S.check)} className="note">
@@ -512,23 +657,33 @@ function CheckList({ items, openMap, onToggle, onDialog, regenerating, onRegener
                   {item.hasDetail && item.detail ? (
                     <div {...marks(S.check)} className="detail-body">
                       {item.detail.type === 'llms' ? (
-                        <LlmsDetail onOpen={() => onDialog({ title: 'llms.txt 内容', text: readyData.llmsText, scope: S.llms })} />
+                        <LlmsDetail prelaunch={item.detail.props.prelaunch} onPreview={onLlmsPreview} onGenerate={onLlmsGenerate} onUpload={onLlmsUpload} />
                       ) : null}
                       {item.detail.type === 'schema' ? (
                         <SchemaDetail
                           rows={item.detail.props.rows}
                           regenerating={regenerating}
+                          showBatch={item.detail.props.showBatch}
                           onOpen={(row) => onDialog({ title: `${row.label} Schema 代码`, text: row.json, scope: S.schema })}
                           onRegenerate={onRegenerate}
+                          onBatch={onConfigureSchema}
                         />
                       ) : null}
+                      {item.detail.type === 'https' ? <HttpsDetail installUrl={item.detail.props.installUrl} /> : null}
                       {item.detail.type === 'robots' ? (
                         <RobotsDetail
                           enabled={item.detail.props.enabled}
                           onOpen={() => onDialog({ title: 'robots.txt 内容', text: robotsText(item.detail.props.sitemap), scope: S.robots })}
                         />
                       ) : null}
-                      {item.detail.type === 'og' ? <OgDetail checks={item.detail.props.checks} /> : null}
+                      {item.detail.type === 'og' ? (
+                        <OgDetail checks={item.detail.props.checks} showConfigure={item.status === 'warn' && !checking} />
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {item.code === 'https' && item.status === 'ready' ? (
+                    <div {...marks(S.check)} className="detail-body">
+                      <HttpsDetail ready installUrl={HTTPS_INSTALL_URL} />
                     </div>
                   ) : null}
                 </div>
@@ -767,6 +922,46 @@ function roleText(variant, proposal, skip) {
   return `将改为「${proposal}」`
 }
 
+const PAGE_PATH = {
+  首页: '/',
+  关于我们: '/about.html',
+  产品页: '/product.html',
+  产品列表: '/products.html',
+  英文产品页: '/en/product.html',
+  英文关于我们: '/en/about.html',
+  页脚: '/about.html',
+  网站地图: '/sitemap.html',
+  新闻中心: '/news.html',
+  解决方案: '/solutions.html',
+  首页横幅: '/',
+  联系我们: '/contact.html',
+  招聘页: '/jobs.html',
+  英文联系页: '/en/contact.html',
+}
+
+function pagePath(page) {
+  return PAGE_PATH[page] || '/page.html'
+}
+
+function hitRows(hit, fallbackProposal, customCopy, groupCopy) {
+  if (!hit) return []
+  const groups = hit.groups || [{ id: 'main', proposal: fallbackProposal, variants: hit.variants }]
+  return groups.flatMap((group) => {
+    const target = groupCopy[group.id] || (hit.groups ? group.proposal : customCopy || fallbackProposal)
+    return (group.variants || [])
+      .filter((variant) => variant.role !== 'keep')
+      .flatMap((variant) => {
+        const places = variant.places?.length ? variant.places : [{ page: variant.pages?.[0] || '页面', quote: variant.text }]
+        return places.map((place, index) => ({
+          id: `${group.id}-${variant.id}-${index}`,
+          keyword: place.quote || variant.text,
+          target,
+          url: pagePath(place.page),
+        }))
+      })
+  })
+}
+
 function replaceKeys(hit, itemId) {
   if (!hit) return []
   const groups = hit.groups || [{ id: '', variants: hit.variants }]
@@ -783,6 +978,31 @@ function fieldLabel(field, suggestOnly) {
 const ACTION_LINKS = {
   'trust-cert': 'https://new2024062018064084554.fastindexs.com/npmanager/lowcode/np/app/196602/1724686942397616128?instance=NEW2024062018064084554',
   'trust-case': 'https://new2024062018064084554.fastindexs.com/npmanager/lowcode/np/app/60003/1817967681753530368?instance=NEW2024062018064084554',
+}
+
+function presentFaqItem(item, faqs, faqNote) {
+  if (item.id !== 'readable-faq') return item
+  const plan = planFaqGenerate(faqs, 'ready')
+  const tags = [`已发布 ${plan.published} 条`, `草稿 ${plan.drafts} 条`]
+  const result = faqNote || (plan.published >= 20 ? item.result : `FAQ 已自动补充并上线到数字门户常见问题应用，本次发布 ${plan.count} 条`)
+  if (plan.mode === 'drafts') {
+    return {
+      ...item,
+      tags,
+      result,
+      faqJump: true,
+      explain: `已发布 ${plan.published} 条，少于 20 条。检测到后台有 ${plan.drafts} 条草稿待发布，发布后即可被 AI 识别。`,
+      suggest: `检测到后台有 ${plan.drafts} 条草稿待发布，发布后即可被 AI 识别。`,
+    }
+  }
+  return {
+    ...item,
+    tags,
+    result,
+    faqJump: false,
+    explain: `已发布 ${plan.published} 条，少于 20 条。草稿不计入达标，当前草稿 ${plan.drafts} 条。`,
+    suggest: 'AI 会读取网站上的产品、服务、公司实力与案例，排除已有问答（含草稿）后，把已发布补齐至 20 条，并直接发布到常见问题。',
+  }
 }
 
 function VariantList({ variants, proposal, listKey, skipped, moreOpen, placeOpen, onSkip, onMore, onPlace }) {
@@ -836,7 +1056,7 @@ function VariantList({ variants, proposal, listKey, skipped, moreOpen, placeOpen
   )
 }
 
-function OptimizeCard({ item, state, skipped, onSkip, onHandle, onAct, onToast }) {
+function OptimizeCard({ item, state, skipped, ignoreReason, onSkip, onHandle, onIgnore, onAct, onToast, onOpenFaq }) {
   const [explainOpen, setExplainOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
   const [content, setContent] = useState('')
@@ -850,6 +1070,7 @@ function OptimizeCard({ item, state, skipped, onSkip, onHandle, onAct, onToast }
   const [groupCopy, setGroupCopy] = useState({})
   const [groupEdit, setGroupEdit] = useState('')
   const [groupDraft, setGroupDraft] = useState('')
+  const [hitOpen, setHitOpen] = useState(false)
   const timers = useRef([])
   const hit = BRAND_HITS[item.id]
   const skipKeys = replaceKeys(hit, item.id)
@@ -912,6 +1133,10 @@ function OptimizeCard({ item, state, skipped, onSkip, onHandle, onAct, onToast }
 
   function handleAction() {
     if (allSkipped) return
+    if (item.faqJump) {
+      onOpenFaq?.()
+      return
+    }
     const link = ACTION_LINKS[item.id]
     if (link) {
       onAct?.(item)
@@ -956,6 +1181,7 @@ function OptimizeCard({ item, state, skipped, onSkip, onHandle, onAct, onToast }
             </span>
           ) : null}
         </div>
+        {ignored && ignoreReason ? <p className="ignore-reason">忽略原因：{ignoreReason}</p> : null}
         {done ? (
           <p {...marks(S.card)} className="result">
             <AiIcon scopes={[S.card]} name="check-circle" size={14} />
@@ -963,7 +1189,6 @@ function OptimizeCard({ item, state, skipped, onSkip, onHandle, onAct, onToast }
           </p>
         ) : (
           <>
-            {hit && !hit.groups ? <p className="variant-summary">{hit.summary}</p> : null}
             {item.tags.length && !hit ? (
               <div {...marks(S.card)} className="tags">
                 {item.tags.map((tag) => (
@@ -979,142 +1204,93 @@ function OptimizeCard({ item, state, skipped, onSkip, onHandle, onAct, onToast }
                   <b {...marks(S.card)}>优化建议：</b>
                   {item.suggest}
                 </p>
-                {item.proposal && !running && !hit?.groups ? (
-                  <div {...marks(S.card)} className="proposal">
-                    {editingCopy ? (
-                      <>
-                        <div {...marks(S.card)} className="proposal-label">
-                          {item.proposalField}：
-                        </div>
-                        <textarea {...marks(S.card)} className="proposal-input" rows={2} value={copyDraft} placeholder={item.proposal} onChange={(event) => setCopyDraft(event.target.value)} />
-                        <div {...marks(S.card)} className="proposal-actions">
-                          <button
-                            {...marks(S.card)}
-                            type="button"
-                            className="proposal-apply"
-                            onClick={() => {
-                              setCustomCopy(copyDraft.trim())
-                              setEditingCopy(false)
-                            }}
-                          >
-                            <AiIcon scopes={[S.card]} name="check" size={12} /> 就用这个
-                          </button>
-                          <button
-                            {...marks(S.card)}
-                            type="button"
-                            className="proposal-reset"
-                            onClick={() => {
-                              setCustomCopy('')
-                              setEditingCopy(false)
-                            }}
-                          >
-                            恢复 AI 建议
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <div {...marks(S.card)} className="proposal-row">
-                        <span {...marks(S.card)} className="proposal-label">
-                          {item.proposalField}：
-                        </span>
-                        <span {...marks(S.card)} className="proposal-chip">
-                          {customCopy || item.proposal}
-                        </span>
+                {hit && !running ? (
+                  <div className="hit-bar">
+                    <button type="button" className="hit-fold" aria-expanded={hitOpen} onClick={() => setHitOpen((open) => !open)}>
+                      {hitOpen ? '收起' : '详情'} <AiIcon scopes={[S.card]} className={`arrow${hitOpen ? ' open' : ''}`} name="chevron-down" size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="proposal-edit"
+                      onClick={() => {
+                        setCopyDraft(customCopy || item.proposal || '')
+                        setEditingCopy((open) => !open)
+                      }}
+                    >
+                      <AiIcon scopes={[S.card]} name="edit" size={12} /> 改用其他文案
+                    </button>
+                  </div>
+                ) : null}
+                {hit && editingCopy && !running ? (
+                  hit.groups ? (
+                    hit.groups.map((group) => (
+                      <div key={group.id} className="variant-edit">
+                        <span>{group.proposalField}：</span>
+                        <textarea
+                          rows={2}
+                          value={groupCopy[group.id] ?? group.proposal}
+                          onChange={(event) => setGroupCopy((current) => ({ ...current, [group.id]: event.target.value }))}
+                        />
+                      </div>
+                    ))
+                  ) : (
+                    <div {...marks(S.card)} className="proposal">
+                      <div {...marks(S.card)} className="proposal-label">
+                        {item.proposalField}：
+                      </div>
+                      <textarea {...marks(S.card)} className="proposal-input" rows={2} value={copyDraft} placeholder={item.proposal} onChange={(event) => setCopyDraft(event.target.value)} />
+                      <div {...marks(S.card)} className="proposal-actions">
                         <button
                           {...marks(S.card)}
                           type="button"
-                          className="proposal-edit"
+                          className="proposal-apply"
                           onClick={() => {
-                            setCopyDraft(customCopy || item.proposal)
-                            setEditingCopy(true)
+                            setCustomCopy(copyDraft.trim())
+                            setEditingCopy(false)
                           }}
                         >
-                          <AiIcon scopes={[S.card]} name="edit" size={12} /> 改用其他文案
+                          <AiIcon scopes={[S.card]} name="check" size={12} /> 就用这个
+                        </button>
+                        <button
+                          {...marks(S.card)}
+                          type="button"
+                          className="proposal-reset"
+                          onClick={() => {
+                            setCustomCopy('')
+                            setEditingCopy(false)
+                          }}
+                        >
+                          恢复 AI 建议
                         </button>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )
                 ) : null}
               </div>
             )}
-            {hit && !running && !ignored ? (
-              hit.groups ? (
-                hit.groups.map((group) => {
-                  const value = groupCopy[group.id] || group.proposal
-                  return (
-                    <div key={group.id} className="variant-group">
-                      <div className="variant-group-head">
-                        <b>{group.name}</b>
-                        <span>{group.summary}</span>
-                      </div>
-                      {groupEdit === group.id ? (
-                        <div className="variant-edit">
-                          <textarea rows={2} value={groupDraft} placeholder={group.proposal} onChange={(event) => setGroupDraft(event.target.value)} />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGroupCopy((current) => ({ ...current, [group.id]: groupDraft.trim() }))
-                              setGroupEdit('')
-                            }}
-                          >
-                            就用这个
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGroupCopy((current) => {
-                                const next = { ...current }
-                                delete next[group.id]
-                                return next
-                              })
-                              setGroupEdit('')
-                            }}
-                          >
-                            恢复 AI 建议
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="variant-proposal">
-                          <span>{fieldLabel(group.proposalField, allSkipped)}：</span>
-                          <b>{value}</b>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGroupDraft(value)
-                              setGroupEdit(group.id)
-                            }}
-                          >
-                            改用其他文案
-                          </button>
-                        </div>
-                      )}
-                      <VariantList
-                        variants={group.variants}
-                        proposal={value}
-                        listKey={`${item.id}:${group.id}`}
-                        skipped={skipped}
-                        moreOpen={Boolean(moreOpen[`${item.id}:${group.id}`])}
-                        placeOpen={placeOpen}
-                        onSkip={onSkip}
-                        onMore={(key) => setMoreOpen((current) => ({ ...current, [key]: !current[key] }))}
-                        onPlace={(key) => setPlaceOpen((current) => ({ ...current, [key]: !current[key] }))}
-                      />
-                    </div>
-                  )
-                })
-              ) : (
-                <VariantList
-                  variants={hit.variants}
-                  proposal={customCopy || item.proposal}
-                  listKey={item.id}
-                  skipped={skipped}
-                  moreOpen={Boolean(moreOpen[item.id])}
-                  placeOpen={placeOpen}
-                  onSkip={onSkip}
-                  onMore={(key) => setMoreOpen((current) => ({ ...current, [key]: !current[key] }))}
-                  onPlace={(key) => setPlaceOpen((current) => ({ ...current, [key]: !current[key] }))}
-                />
-              )
+            {hit && hitOpen && !running && !ignored ? (
+              <div className="hit">
+                <table className="hit-table">
+                  <thead>
+                    <tr>
+                      <th>关键词</th>
+                      <th>统一为</th>
+                      <th>所在 URL</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hitRows(hit, item.proposal, customCopy, groupCopy).map((row) => (
+                      <tr key={row.id}>
+                        <td className="keyword">{row.keyword}</td>
+                        <td className="target">{row.target}</td>
+                        <td>
+                          <div className="url">{row.url}</div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             ) : null}
           </>
         )}
@@ -1148,12 +1324,12 @@ function OptimizeCard({ item, state, skipped, onSkip, onHandle, onAct, onToast }
                 恢复处理
               </button>
             ) : done ? (
-              item.resultLink ? (
+              item.id === 'readable-faq' || item.resultLink ? (
                 <button
                   {...marks(S.card)}
                   type="button"
                   className="btn primary"
-                  onClick={() => window.open(item.resultLink, '_blank', 'noopener,noreferrer')}
+                  onClick={() => (item.id === 'readable-faq' ? onOpenFaq?.() : window.open(item.resultLink, '_blank', 'noopener,noreferrer'))}
                 >
                   {item.resultAction || '去查看'}
                 </button>
@@ -1163,11 +1339,9 @@ function OptimizeCard({ item, state, skipped, onSkip, onHandle, onAct, onToast }
                 <button {...marks(S.card)} type="button" className="btn primary" disabled={allSkipped} onClick={handleAction}>
                   <AiIcon scopes={[S.card]} name={item.action.icon} size={14} /> {formOpen ? '收起' : item.action.text}
                 </button>
-                {item.action.ignorable ? (
-                  <button {...marks(S.card)} type="button" className="btn" onClick={() => onHandle(item, 'ignore')}>
-                    忽略
-                  </button>
-                ) : null}
+                <button {...marks(S.card)} type="button" className="btn" onClick={() => (onIgnore ? onIgnore(item) : onHandle(item, 'ignore'))}>
+                  忽略
+                </button>
               </>
             )}
             <button {...marks(S.card)} type="button" className="explain" onClick={() => setExplainOpen((value) => !value)}>
@@ -1256,9 +1430,11 @@ function SectionScan({ steps, step, percent }) {
   )
 }
 
-function OptimizeSection({ section, handled, skipped, detecting, detected, phase, open, onToggle, onSkip, onHandle, onAct, onToast }) {
+function OptimizeSection({ section, handled, skipped, ignoreReasons, detecting, detected, phase, open, onToggle, onSkip, onHandle, onIgnore, onAct, onToast, faqs, faqNote, onOpenFaq, onProductIgnored, onProductSettled, edition = 'phase3' }) {
   const [introOpen, setIntroOpen] = useState(false)
-  const pendingCount = section.items.filter((item) => !handled[item.id]).length
+  const publishedShort = planFaqGenerate(faqs, 'ready').published < 20
+  const visibleItems = section.items
+  const pendingCount = visibleItems.filter((item) => (item.id === 'readable-faq' && !publishedShort ? false : !handled[item.id])).length
   const done = pendingCount === 0 && !phase
   const running = phase?.status === 'run'
   const waiting = phase?.status === 'wait'
@@ -1266,7 +1442,10 @@ function OptimizeSection({ section, handled, skipped, detecting, detected, phase
   const awaiting = !detected && !phase
   const percent = typeof phase?.percent === 'number' ? phase.percent : phase ? Math.round((Math.min(phase.step, phase.steps.length) / phase.steps.length) * 100) : 0
   const track = waiting ? 0 : percent
-  const brief = running ? phase.steps[phase.step] : scanned ? '本板块检测完成' : awaiting ? '尚未检测' : done ? '本板块问题已全部优化完成' : section.brief
+  const idleBrief = section.code === 'readable'
+    ? (publishedShort ? '已发布 FAQ 少于 20 条、产品详情信息不足、营销化表达过多' : 'FAQ 已补充上线、产品详情信息不足、营销化表达过多')
+    : section.brief
+  const brief = running ? phase.steps[phase.step] : scanned ? '本板块检测完成' : awaiting ? '尚未检测' : done ? '本板块问题已全部优化完成' : idleBrief
   return (
     <div
       {...marks(S.report, S.opt)}
@@ -1368,11 +1547,19 @@ function OptimizeSection({ section, handled, skipped, detecting, detected, phase
             </div>
           ) : null}
           <div {...marks(S.opt)} className="opt-list">
-            {section.items.map((item) =>
+            {visibleItems.map((item) =>
               item.id === 'readable-product' ? (
-                <ProductDetailGap key={item.id} anchorId={`opt-item-${item.id}`} detecting={detecting} onResolved={() => onHandle(item, 'agree')} />
+                <ProductDetailGap
+                  key={item.id}
+                  anchorId={`opt-item-${item.id}`}
+                  detecting={detecting}
+                  edition={edition}
+                  onResolved={() => onHandle(item, 'agree')}
+                  onProductIgnored={onProductIgnored}
+                  onSettled={onProductSettled}
+                />
               ) : (
-                <OptimizeCard key={item.id} item={item} state={handled[item.id]} skipped={skipped} onSkip={onSkip} onHandle={onHandle} onAct={onAct} onToast={onToast} />
+                <OptimizeCard key={item.id} item={presentFaqItem(item, faqs, faqNote)} state={item.id === 'readable-faq' && !publishedShort ? 'done' : handled[item.id]} ignoreReason={ignoreReasons?.[item.id]} skipped={skipped} onSkip={onSkip} onHandle={onHandle} onIgnore={onIgnore} onAct={onAct} onToast={onToast} onOpenFaq={onOpenFaq} />
               ),
             )}
           </div>
@@ -1502,9 +1689,24 @@ function CrawlerLogs() {
   )
 }
 
-function ReadyGate({ onStart }) {
+function PhaseSwitch({ edition, onChange }) {
+  return (
+    <div className="ready-phase" role="tablist" aria-label="版本">
+      <span>Mock</span>
+      <button type="button" role="tab" aria-selected={edition === 'phase2'} className={edition === 'phase2' ? 'is-on' : ''} onClick={() => onChange('phase2')}>
+        二期
+      </button>
+      <button type="button" role="tab" aria-selected={edition === 'phase3'} className={edition === 'phase3' ? 'is-on' : ''} onClick={() => onChange('phase3')}>
+        三期
+      </button>
+    </div>
+  )
+}
+
+function ReadyGate({ onStart, edition, onEdition }) {
   return (
     <div className="ready-gate">
+      <PhaseSwitch edition={edition} onChange={onEdition} />
       <div className="ready-gate-card">
         <div className="ready-gate-inner">
           <div className="ready-gate-kicker">
@@ -1545,11 +1747,135 @@ function sectionOf(focusKey) {
   return null
 }
 
+export function ContentOptimizeBoard() {
+  const sections = useMemo(() => readyData.optimizeSections, [])
+  const [openGroup, setOpenGroup] = useState(null)
+  const [handled, setHandled] = useState({})
+  const [skipped, setSkipped] = useState({})
+  const [toast, setToast] = useState(null)
+  const [faqs, setFaqs] = useState(() => getFaqs())
+  const [faqNote, setFaqNote] = useState('')
+  const toastTimer = useRef(0)
+
+  useEffect(() => subscribeFaqs(setFaqs), [])
+
+  useEffect(() => {
+    setOptimizeDone(Object.values(handled).some((value) => value === 'done'))
+  }, [handled])
+
+  useEffect(() => () => setOptimizeDone(false), [])
+
+  useEffect(() => {
+    if (planFaqGenerate(faqs, 'ready').mode !== 'drafts') return
+    setHandled((current) => {
+      if (!current['readable-faq']) return current
+      const next = { ...current }
+      delete next['readable-faq']
+      return next
+    })
+  }, [faqs])
+
+  function showToast(type, text) {
+    window.clearTimeout(toastTimer.current)
+    setToast({ type, text })
+    toastTimer.current = window.setTimeout(() => setToast(null), 2200)
+  }
+
+  function handleOptimize(item, action) {
+    if (action === 'agree' && item.id === 'readable-faq') {
+      const added = generateFaqs('ready')
+      setFaqNote(`FAQ 已自动补充并上线到数字门户常见问题应用，本次发布 ${added.length} 条`)
+    }
+    if (action === 'agree' && !item.action.ignorable && !item.action.form) {
+      showToast('info', '该入口即将开放')
+      return
+    }
+    setHandled((current) => {
+      const next = { ...current }
+      if (action === 'restore') delete next[item.id]
+      else next[item.id] = action === 'agree' ? 'done' : 'ignored'
+      return next
+    })
+  }
+
+  return (
+    <div className="ai-ready ed-ready-live">
+      <SectionTitle
+        title="被 AI 理解 · 内容优化"
+        icon="book-open"
+        color="#9333ea"
+        tip="AI 自动检测 → 生成建议 → 你确认或补充 → 自动生效"
+        tipIcon="sparkle"
+        action={
+          <span {...marks(S.title)} className="detect-wrap">
+            <button {...marks(S.title)} type="button" className="detect is-done" disabled>
+              <AiIcon scopes={[S.title]} name="check" size={14} /> 已检测
+            </button>
+          </span>
+        }
+      />
+      {sections.map((section) => (
+        <OptimizeSection
+          key={section.code}
+          section={section}
+          handled={handled}
+          skipped={skipped}
+          detecting={false}
+          detected
+          phase={null}
+          open={openGroup === section.code}
+          onToggle={() => setOpenGroup((current) => (current === section.code ? null : section.code))}
+          onHandle={handleOptimize}
+          onSkip={(key) => setSkipped((current) => ({ ...current, [key]: !current[key] }))}
+          onAct={() => {}}
+          onToast={showToast}
+          faqs={faqs}
+          faqNote={faqNote}
+          onOpenFaq={() => {
+            window.dispatchEvent(new CustomEvent('growth-open-portal-content', { detail: { content: '常见问题' } }))
+          }}
+        />
+      ))}
+      {toast ? <div className={`ready-toast is-${toast.type}`}>{toast.text}</div> : null}
+    </div>
+  )
+}
+
+function MockPageSwitch({ page, onChange }) {
+  return (
+    <div className="ready-mock-switch" role="tablist" aria-label="Mock 页面切换">
+      <button type="button" role="tab" aria-selected={page === 'current'} className={page === 'current' ? 'is-on' : ''} onClick={() => onChange('current')}>
+        当前版本
+      </button>
+      <button type="button" role="tab" aria-selected={page === 'editor'} className={page === 'editor' ? 'is-on' : ''} onClick={() => onChange('editor')}>
+        建站编辑
+      </button>
+    </div>
+  )
+}
+
 export default function AIReady({ focusKey, focusStamp }) {
   const diagnosed = hasDiagnosed()
   const jumped = Boolean(focusKey)
   const [entered, setEntered] = useState(diagnosed || jumped)
-  const [checks] = useState(readyData.checks)
+  const [seeMock, setSeeMock] = useState('ready')
+  const [edition, setEditionState] = useState(() => {
+    try {
+      return sessionStorage.getItem('ai-ready-edition') === 'phase2' ? 'phase2' : 'phase3'
+    } catch {
+      return 'phase3'
+    }
+  })
+  function setEdition(next) {
+    setEditionState(next)
+    try {
+      sessionStorage.setItem('ai-ready-edition', next)
+    } catch {
+      /* ignore */
+    }
+  }
+  const [schemaReady, setSchemaReady] = useState(false)
+  const checks = useMemo(() => (seeMock === 'attention' ? attentionChecks(readyData.checks, schemaReady) : readyData.checks), [seeMock, schemaReady])
   const [openMap, setOpenMap] = useState({})
   const [openGroup, setOpenGroup] = useState(() => sectionOf(focusKey))
   const [handled, setHandled] = useState({})
@@ -1562,11 +1888,29 @@ export default function AIReady({ focusKey, focusStamp }) {
   const [dialog, setDialog] = useState(null)
   const [toast, setToast] = useState(null)
   const [regenerating, setRegenerating] = useState('')
+  const [faqs, setFaqs] = useState(() => getFaqs())
+  const [faqNote, setFaqNote] = useState('')
+  const [seeScanning, setSeeScanning] = useState(false)
+  const [ignoreAsk, setIgnoreAsk] = useState(null)
+  const [recheckAsk, setRecheckAsk] = useState(false)
+  const [ignoreType, setIgnoreType] = useState('keep')
+  const [ignoreNote, setIgnoreNote] = useState('')
+  const [ignoreError, setIgnoreError] = useState(false)
+  const [ignoreReasons, setIgnoreReasons] = useState({})
+  const [contentChanges, setContentChanges] = useState({})
   const checkRef = useRef(null)
   const brandRef = useRef(null)
   const toastTimer = useRef(0)
   const scanTimers = useRef([])
   const armScan = useRef(false)
+  const contentScanOn = useRef(false)
+  const pdpBase = useRef(pdpSignature(getPdpReadyState()))
+  const faqBase = useRef(faqSignature(getFaqs()))
+
+  function markContentChange(id) {
+    if (!id || contentScanOn.current) return
+    setContentChanges((current) => (current[id] ? current : { ...current, [id]: true }))
+  }
 
   function showToast(type, text) {
     window.clearTimeout(toastTimer.current)
@@ -1574,16 +1918,71 @@ export default function AIReady({ focusKey, focusStamp }) {
     toastTimer.current = window.setTimeout(() => setToast(null), 2200)
   }
 
-  function pendingOf(code) {
-    const section = readyData.optimizeSections.find((item) => item.code === code)
-    return section.items.filter((item) => !handled[item.id]).length
+  function itemVisible(item) {
+    return item.id !== 'readable-faq' || planFaqGenerate(faqs, 'ready').published < 20
   }
 
+  function pendingOf(code) {
+    const section = readyData.optimizeSections.find((item) => item.code === code)
+    return section.items.filter((item) => itemVisible(item) && !handled[item.id]).length
+  }
+
+  useEffect(() => subscribeFaqs(setFaqs), [])
+
+  useEffect(() => {
+    if (contentScanOn.current) return
+    const next = faqSignature(faqs)
+    if (next === faqBase.current) {
+      setContentChanges((current) => {
+        if (!current['readable-faq']) return current
+        const copy = { ...current }
+        delete copy['readable-faq']
+        return copy
+      })
+      return
+    }
+    setContentChanges((current) => (current['readable-faq'] ? current : { ...current, 'readable-faq': true }))
+  }, [faqs])
+
+  useEffect(
+    () =>
+      subscribePdpReadyState((snap) => {
+        if (contentScanOn.current) return
+        const next = pdpSignature(snap)
+        if (next === pdpBase.current) {
+          setContentChanges((current) => {
+            if (!current['readable-product']) return current
+            const copy = { ...current }
+            delete copy['readable-product']
+            return copy
+          })
+          return
+        }
+        setContentChanges((current) => (current['readable-product'] ? current : { ...current, 'readable-product': true }))
+      }),
+    [],
+  )
+
+  useEffect(() => {
+    if (planFaqGenerate(faqs, 'ready').mode !== 'drafts') return
+    setHandled((current) => {
+      if (!current['readable-faq']) return current
+      const next = { ...current }
+      delete next['readable-faq']
+      return next
+    })
+  }, [faqs])
+
   function handleOptimize(item, action) {
+    if (action === 'agree' && item.id === 'readable-faq') {
+      const added = generateFaqs('ready')
+      setFaqNote(`FAQ 已自动补充并上线到数字门户常见问题应用，本次发布 ${added.length} 条`)
+    }
     if (action === 'agree' && !item.action.ignorable && !item.action.form) {
       showToast('info', '该入口即将开放')
       return
     }
+    if (action === 'agree') markContentChange(item.id)
     setHandled((current) => {
       const next = { ...current }
       if (action === 'restore') delete next[item.id]
@@ -1599,9 +1998,52 @@ export default function AIReady({ focusKey, focusStamp }) {
 
   useEffect(() => () => clearScanTimers(), [])
 
-  function handleDetectAll() {
-    if (detectingAny || detectLocked) return
+  function switchSeeMock(next) {
+    setSeeMock(next)
+    setSchemaReady(false)
+    setOpenMap({ llms: true, schema: true, opengraph: true, https: true })
+  }
+
+  function handleLlmsPreview() {
+    setDialog({ title: 'llms.txt 内容', text: readyData.llmsText, scope: S.llms })
+  }
+
+  function handleLlmsGenerate() {
+    showToast('success', 'llms.txt 已重新生成')
+  }
+
+  function handleLlmsUpload(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const name = file.name || ''
+    if (!name.toLowerCase().endsWith('.txt')) {
+      showToast('warning', '仅支持上传 txt 文件')
+      return
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('warning', '文件大小不超过 10M')
+      return
+    }
+    showToast('success', `已上传 ${name}`)
+  }
+
+  function handleDetectSee() {
+    if (seeScanning) return
+    setSeeScanning(true)
+    window.setTimeout(() => {
+      setSeeScanning(false)
+      showToast('success', '关键项检查已重新检测')
+    }, 1600)
+  }
+
+  function handleDetectContent(force = false) {
+    if (detectingAny || contentScanOn.current) return
+    if (!force && contentPending > 0) return
+    contentScanOn.current = true
     clearScanTimers()
+    setFaqNote('')
+    setIgnoreReasons({})
     const startedAt = Date.now()
     setDetecting(Object.fromEntries(CONTENT_SCAN.map((item) => [item.code, true])))
     setScan({ startedAt })
@@ -1630,8 +2072,12 @@ export default function AIReady({ focusKey, focusStamp }) {
           /* ignore */
         }
         setOpenGroup('readable')
+        pdpBase.current = pdpSignature(getPdpReadyState())
+        faqBase.current = faqSignature(getFaqs())
+        contentScanOn.current = false
+        setContentChanges({})
         brandRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        showToast('success', '检测完成')
+        showToast('success', '内容检测完成')
       }, maxDuration + STEP_TAIL),
     )
   }
@@ -1646,8 +2092,8 @@ export default function AIReady({ focusKey, focusStamp }) {
 
   const sections = useMemo(() => readyData.optimizeSections, [])
   const detectingAny = sections.some((section) => detecting[section.code])
-  const detectLocked = detected && !detectingAny && sections.some((section) => section.items.some((item) => !acted[item.id] && handled[item.id] !== 'done' && handled[item.id] !== 'ignored'))
-  const detectDone = detected && detectLocked && !detectingAny
+  const contentPending = pendingOf('brand') + pendingOf('readable') + pendingOf('trust')
+  const contentLocked = detectingAny || !detected || contentPending > 0
 
   function enterDetail() {
     armScan.current = true
@@ -1660,7 +2106,8 @@ export default function AIReady({ focusKey, focusStamp }) {
     const timer = window.setTimeout(() => {
       if (!armScan.current) return
       armScan.current = false
-      handleDetectAll()
+      handleDetectContent(true)
+      handleDetectSee()
     }, 0)
     return () => window.clearTimeout(timer)
   }, [entered])
@@ -1687,11 +2134,31 @@ export default function AIReady({ focusKey, focusStamp }) {
     return () => window.clearInterval(timer)
   }, [scan])
 
-  if (!entered) return <ReadyGate onStart={enterDetail} />
+  function openIgnore(item) {
+    setIgnoreType('keep')
+    setIgnoreNote('')
+    setIgnoreError(false)
+    setIgnoreAsk(item)
+  }
 
-  return (
+  function confirmIgnore() {
+    if (!ignoreAsk) return
+    if (ignoreType === 'other' && !ignoreNote.trim()) {
+      setIgnoreError(true)
+      return
+    }
+    const reason = IGNORE_REASONS.find((item) => item.id === ignoreType)
+    setIgnoreReasons((current) => ({ ...current, [ignoreAsk.id]: { ...reason, note: ignoreNote.trim() } }))
+    handleOptimize(ignoreAsk, 'ignore')
+    setIgnoreAsk(null)
+  }
+
+  const currentPage = !entered ? (
+    <ReadyGate onStart={enterDetail} edition={edition} onEdition={setEdition} />
+  ) : (
     <div {...marks(S.ready)} className="ai-ready">
       <div {...marks(S.ready, S.report)} className="report no-tabs">
+        <PhaseSwitch edition={edition} onChange={setEdition} />
         <Summary
           checks={checks}
           brandPending={pendingOf('brand')}
@@ -1701,8 +2168,54 @@ export default function AIReady({ focusKey, focusStamp }) {
           scanning={Boolean(scan)}
           onJump={(code) => (code === 'check' ? checkRef : brandRef).current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
         />
-        <SectionTitle sectionRef={checkRef} title="被 AI 看见 · 关键项检查" icon="shield" tip="技术层 · 网站交付时关键项自动就绪" />
-        <CheckList items={checks} openMap={openMap} onToggle={(code) => setOpenMap((current) => ({ ...current, [code]: !current[code] }))} onDialog={setDialog} regenerating={regenerating} onRegenerate={handleRegenerate} />
+        <SectionTitle
+          sectionRef={checkRef}
+          title="被 AI 看见 · 关键项检查"
+          icon="shield"
+          tip="技术层 · 只重新检测这 7 项，不影响内容优化"
+          action={
+            <span {...marks(S.title)} className="detect-wrap">
+              <button
+                {...marks(S.title)}
+                type="button"
+                className={`detect${seeScanning ? ' is-locked' : ''}`}
+                aria-disabled={seeScanning}
+                onClick={() => {
+                  if (seeScanning) return
+                  handleDetectSee()
+                }}
+              >
+                {seeScanning ? <i className="spin" /> : <AiIcon scopes={[S.title]} name="scan" size={14} />} {seeScanning ? '检测中…' : '重新检测'}
+              </button>
+              <span className="detect-hint">可连续重新检测，检测完成后仍可再次检测。</span>
+            </span>
+          }
+        />
+        <div className="see-mock" role="tablist" aria-label="被 AI 看见 Mock 状态">
+          <span>Mock 状态</span>
+          <button type="button" role="tab" aria-selected={seeMock === 'ready'} className={seeMock === 'ready' ? 'is-on' : ''} onClick={() => switchSeeMock('ready')}>
+            Mock1 · 全部已就绪
+          </button>
+          <button type="button" role="tab" aria-selected={seeMock === 'attention'} className={seeMock === 'attention' ? 'is-on' : ''} onClick={() => switchSeeMock('attention')}>
+            Mock2 · 需关注
+          </button>
+        </div>
+        <CheckList
+          items={checks}
+          checking={seeScanning}
+          openMap={openMap}
+          onToggle={(code) => setOpenMap((current) => ({ ...current, [code]: !current[code] }))}
+          onDialog={setDialog}
+          regenerating={regenerating}
+          onRegenerate={handleRegenerate}
+          onConfigureSchema={() => {
+            setSchemaReady(true)
+            showToast('success', '核心页面 Schema 已配置')
+          }}
+          onLlmsPreview={handleLlmsPreview}
+          onLlmsGenerate={handleLlmsGenerate}
+          onLlmsUpload={handleLlmsUpload}
+        />
         <SectionTitle
           sectionRef={brandRef}
           className="report-section-gap"
@@ -1712,15 +2225,20 @@ export default function AIReady({ focusKey, focusStamp }) {
           tip="AI 自动检测 → 生成建议 → 你确认或补充 → 自动生效"
           tipIcon="sparkle"
           action={
-            <span {...marks(S.title)} className="detect-wrap">
-              <button {...marks(S.title)} type="button" className={`detect${detectDone ? ' is-done' : ''}`} disabled={detectingAny || detectLocked} onClick={handleDetectAll}>
-                {detectingAny ? <i className="spin" /> : <AiIcon scopes={[S.title]} name={detectDone ? 'check' : 'scan'} size={14} />} {detectingAny ? '检测中…' : detectDone ? '已检测' : '立即检测'}
+            <span {...marks(S.title)} className="detect-wrap is-end">
+              <button
+                {...marks(S.title)}
+                type="button"
+                className={`detect${detectingAny || contentLocked ? ' is-locked' : ''}`}
+                aria-disabled={detectingAny || contentLocked}
+                onClick={() => {
+                  if (detectingAny || contentLocked) return
+                  setRecheckAsk(true)
+                }}
+              >
+                {detectingAny ? <i className="spin" /> : <AiIcon scopes={[S.title]} name="scan" size={14} />} {detectingAny ? '检测中…' : '重新检测'}
               </button>
-              {detectLocked ? (
-                <span className="detect-hint" role="status">
-                  必须下方优化动作确认完才可以重新检测
-                </span>
-              ) : null}
+              <span className="detect-hint">{detectingAny ? '正在重新检测内容三项。' : contentLocked ? CONTENT_RECHECK_LOCKED : CONTENT_RECHECK_READY}</span>
             </span>
           }
         />
@@ -1730,6 +2248,7 @@ export default function AIReady({ focusKey, focusStamp }) {
             section={section}
             handled={handled}
             skipped={skipped}
+            ignoreReasons={Object.fromEntries(Object.entries(ignoreReasons).map(([id, reason]) => [id, reasonText(reason)]))}
             detecting={!!detecting[section.code]}
             detected={detected}
             phase={phaseFor(section.code, scan, now)}
@@ -1739,16 +2258,102 @@ export default function AIReady({ focusKey, focusStamp }) {
               setOpenGroup((current) => (current === section.code ? null : section.code))
             }}
             onHandle={handleOptimize}
+            onIgnore={openIgnore}
             onSkip={(key) => setSkipped((current) => ({ ...current, [key]: !current[key] }))}
             onAct={(item) => setActed((current) => ({ ...current, [item.id]: true }))}
             onToast={showToast}
+            faqs={faqs}
+            faqNote={faqNote}
+            edition={edition}
+            onOpenFaq={() => {
+              window.dispatchEvent(new CustomEvent('growth-open-portal-content', { detail: { content: '常见问题' } }))
+            }}
+            onProductSettled={({ optimized, ignored }) => {
+              if (optimized || !Object.keys(ignored).length) return
+              const item = sections.flatMap((section) => section.items).find((entry) => entry.id === 'readable-product')
+              if (!item) return
+              setIgnoreReasons((current) => ({
+                ...current,
+                [item.id]: { id: 'missing', label: '客户暂未提供相关资料/素材', note: Object.values(ignored).map((entry) => entry.label).join('；') },
+              }))
+              handleOptimize(item, 'ignore')
+            }}
           />
         ))}
         <SectionTitle className="report-section-gap" title="AI 模型访问日志" icon="robot" color="#0891b2" tip="点击爬虫切换趋势和日志" />
         <CrawlerLogs />
       </div>
       <Dialog dialog={dialog} onClose={() => setDialog(null)} />
+      {recheckAsk ? (
+        <div className="ignore-mask" onClick={() => setRecheckAsk(false)}>
+          <div className="ignore-dialog" role="dialog" aria-modal="true" aria-label="确认重新检测" onClick={(event) => event.stopPropagation()}>
+            <h3>重新检测</h3>
+            <p>{CONTENT_RECHECK_CONFIRM}</p>
+            <div className="ignore-actions">
+              <button type="button" onClick={() => setRecheckAsk(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="is-primary"
+                onClick={() => {
+                  setRecheckAsk(false)
+                  handleDetectContent(true)
+                }}
+              >
+                确认重检
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {ignoreAsk ? (
+        <div className="ignore-mask" onClick={() => setIgnoreAsk(null)}>
+          <div className="ignore-dialog" role="dialog" aria-modal="true" aria-label="填写忽略原因" onClick={(event) => event.stopPropagation()}>
+            <h3>忽略「{ignoreAsk.title}」</h3>
+            {IGNORE_REASONS.map((reason) => (
+              <label key={reason.id}>
+                <input
+                  type="radio"
+                  name="ignore-reason"
+                  checked={ignoreType === reason.id}
+                  onChange={() => {
+                    setIgnoreType(reason.id)
+                    setIgnoreError(false)
+                  }}
+                />
+                {reason.label}
+              </label>
+            ))}
+            <p className="ignore-note-label">
+              <span>{ignoreType === 'other' ? '补充说明' : '补充说明（选填，200 字内）'}</span>
+              {ignoreType === 'other' ? <em>*</em> : null}
+            </p>
+            <textarea
+              className={ignoreError ? 'is-error' : ''}
+              maxLength={200}
+              rows={3}
+              placeholder={ignoreError ? '请填写补充说明' : '可补充说明'}
+              value={ignoreNote}
+              onChange={(event) => {
+                setIgnoreNote(event.target.value)
+                if (event.target.value.trim()) setIgnoreError(false)
+              }}
+            />
+            <div className="ignore-actions">
+              <button type="button" onClick={() => setIgnoreAsk(null)}>
+                取消
+              </button>
+              <button type="button" className="is-primary" onClick={confirmIgnore}>
+                确认忽略
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {toast ? <div className={`ready-toast is-${toast.type}`}>{toast.text}</div> : null}
     </div>
   )
+
+  return currentPage
 }

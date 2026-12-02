@@ -6,6 +6,7 @@ import {
   Filter,
   GitBranch,
   Globe,
+  History,
   LayoutDashboard,
   Mail,
   MessageSquare,
@@ -18,6 +19,7 @@ import {
 import { Dropdown, Layout, Menu, Select, Tooltip } from 'antd'
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ANALYSIS_NAV, isAnalysisView, type AnalysisViewId } from '../data/analysisNav'
+import { PORTAL_PAGES, isPortalView } from '../data/portalNav'
 import { COMPANY_NAME, OPERATOR_NAME, OPERATOR_ROLE, PLATFORM_NAME } from '../data/mock'
 import {
   GROWTH_FLOW_EVENT,
@@ -37,26 +39,8 @@ import { OpsAssistantPanel } from './OpsAssistantPanel'
 
 const { Sider, Header, Content } = Layout
 
-function portalHref() {
-  const explicit = import.meta.env.VITE_PORTAL_URL as string | undefined
-  const host = window.location.hostname || '127.0.0.1'
-  const url = new URL(explicit || `http://${host}:5174/`, window.location.origin)
-  if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') {
-    url.hostname = host
-  }
-  url.hash = '概况'
-  return url.toString()
-}
-
-// 顶栏横向菜单（参考数字门户）：概况/网站管理/营销管理/客户管理/业务中心/服务中心/安全中心/数据分析/管理设置
+// 顶栏横向菜单：在工作台内切换原数字门户页面。数据分析进入左侧分析菜单。
 const PORTAL_TABS: string[] = ['概况', '网站管理', '营销管理', '客户管理', '业务中心', '服务中心', '安全中心', '数据分析', '管理设置']
-
-// 点击顶栏菜单项 → 跳转数字门户对应页签（数字门户默认端口 5174）
-function openPortalTab(tab: string) {
-  const host = window.location.hostname || '127.0.0.1'
-  const base = (import.meta.env.VITE_PORTAL_URL as string | undefined) || `http://${host}:5174/`
-  window.location.assign(`${base}#${encodeURIComponent(tab)}`)
-}
 
 type BadgeTone = 'orange' | 'blue'
 type NavItem = {
@@ -84,7 +68,16 @@ const TOP_HOME_ITEM: NavItem = {
 /** 内容区自带内边距的原一期页面，需要抵消宿主内边距 */
 const ONEAIVIEWS: ViewId[] = ['ready', 'credits']
 /** 以 iframe 整页嵌入的外部智能体页 */
-const EMBED_VIEWS: ViewId[] = ['board', 'intake', 'visitor', 'marketing', 'content', 'assistant']
+const EMBED_VIEWS: ViewId[] = [
+  'board',
+  'intake',
+  'visitor',
+  'marketing',
+  'content',
+  'assistant',
+  'analysisLegacy',
+  ...PORTAL_PAGES.map((item) => item.id),
+]
 
 const ANALYSIS_ICONS: Record<AnalysisViewId, typeof LayoutDashboard> = {
   board: LayoutDashboard,
@@ -94,6 +87,7 @@ const ANALYSIS_ICONS: Record<AnalysisViewId, typeof LayoutDashboard> = {
   analysisBehavior: GitBranch,
   analysisLeads: UserCheck,
   analysisOpsReport: Mail,
+  analysisLegacy: History,
 }
 
 const PAGE_META: Record<string, { title: string; crumb: string }> = {
@@ -104,6 +98,7 @@ const PAGE_META: Record<string, { title: string; crumb: string }> = {
   analysisBehavior: { title: '访问行为分析', crumb: '数据分析' },
   analysisLeads: { title: '线索转化分析', crumb: '数据分析' },
   analysisOpsReport: { title: '运营报告推送', crumb: '数据分析' },
+  analysisLegacy: { title: '数据分析-旧', crumb: '数据分析' },
   dashboard: { title: '增长首页', crumb: '总览' },
   ready: { title: 'AI 友好度体检', crumb: '诊断与决策' },
   intake: { title: '访客洞察与策略', crumb: '诊断与决策' },
@@ -219,8 +214,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
 
   const embedView = EMBED_VIEWS.includes(view)
   const analysisView = isAnalysisView(view)
+  const portalView = isPortalView(view)
   const selectedKey = view === 'scanning' ? 'dashboard' : view === 'intake' ? 'visitor' : view
-  const dataAnalysisCurrent = analysisView
 
   useEffect(() => {
     const onOpen = () => setAssistantOpen(true)
@@ -233,6 +228,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
       TOP_HOME_ITEM.id,
       ...navGroups.flatMap((g) => g.items).map((item) => item.id),
       ...ANALYSIS_NAV.map((item) => item.id),
+      ...PORTAL_PAGES.map((item) => item.id),
     ])
     const onMessage = (event: MessageEvent) => {
       const data = event.data as {
@@ -308,7 +304,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
 
   return (
     <Layout
-      className={`admin-shell${embedView ? ' is-embed-view' : ''}${analysisView ? ' is-analysis-view' : ''}${collapsed ? ' is-sider-collapsed' : ''}`}
+      className={`admin-shell${embedView ? ' is-embed-view' : ''}${analysisView ? ' is-analysis-view' : ''}${portalView ? ' is-portal-view' : ''}${collapsed ? ' is-sider-collapsed' : ''}`}
     >
       <Header className={`admin-topbar${embedView ? ' is-embed' : ''}`}>
         <div className="admin-topbar__left">
@@ -316,12 +312,12 @@ export function AdminShell({ children }: { children: ReactNode }) {
             className="admin-brand is-clickable"
             role="button"
             tabIndex={0}
-            title="返回数字门户"
-            onClick={() => window.location.assign(portalHref())}
+            title="数字门户 · 概况"
+            onClick={() => navigate('portalOverview')}
             onKeyDown={(event) => {
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault()
-                window.location.assign(portalHref())
+                navigate('portalOverview')
               }
             }}
           >
@@ -340,30 +336,34 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </div>
 
           <nav className="admin-portalnav" aria-label="数字门户菜单">
-            {PORTAL_TABS.map((t) => (
+            {PORTAL_TABS.map((t) => {
+              const current = t === '数据分析' ? analysisView : view === PORTAL_PAGES.find((item) => item.tab === t)?.id
+              return (
               <button
                 key={t}
                 type="button"
-                className={`admin-portalnav__item${t === '数据分析' && dataAnalysisCurrent ? ' is-current' : ''}`}
-                aria-current={t === '数据分析' && dataAnalysisCurrent ? 'page' : undefined}
+                className={`admin-portalnav__item${current ? ' is-current' : ''}`}
+                aria-current={current ? 'page' : undefined}
                 onClick={() => {
                   if (t === '数据分析') {
                     navigate('board')
                     return
                   }
-                  openPortalTab(t)
+                  const target = PORTAL_PAGES.find((item) => item.tab === t)
+                  if (target) navigate(target.id)
                 }}
               >
                 {t}
               </button>
-            ))}
-            {/* 本项目入口：紧邻「管理设置」放置，在工作台页保持选中态 */}
+              )
+            })}
+            {/* 本项目入口：紧邻「管理设置」放置，在增长工作台页保持选中态 */}
             <Tooltip title="营销增长工作台 · 返回增长首页">
               <button
                 type="button"
-                className={`admin-portalnav__item admin-portalnav__ai${dataAnalysisCurrent ? '' : ' is-current'}`}
+                className={`admin-portalnav__item admin-portalnav__ai${analysisView || portalView ? '' : ' is-current'}`}
                 aria-label="营销增长工作台 · 返回增长首页"
-                aria-current={dataAnalysisCurrent ? undefined : 'page'}
+                aria-current={analysisView || portalView ? undefined : 'page'}
                 onClick={() => navigate('dashboard')}
               >
                 <img src="/ai-icon.png" alt="" />
@@ -391,10 +391,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
                   disabled: true,
                 },
                 { type: 'divider' as const },
-                { key: 'portal', label: '返回数字门户' },
+                { key: 'portal', label: '数字门户概况' },
               ],
               onClick: ({ key }) => {
-                if (key === 'portal') window.location.assign(portalHref())
+                if (key === 'portal') navigate('portalOverview')
               },
             }}
           >
@@ -406,7 +406,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
         </div>
       </Header>
 
-      <Layout hasSider className="admin-body-row">
+      <Layout hasSider={!portalView} className="admin-body-row">
+        {portalView ? null : (
         <Sider
           width={analysisView ? 200 : 248}
           collapsedWidth={analysisView ? 200 : 72}
@@ -499,13 +500,14 @@ export function AdminShell({ children }: { children: ReactNode }) {
             </>
           )}
         </Sider>
+        )}
 
         <Layout className="admin-main">
           <Content className="admin-body">
             <div
               className={`admin-content${embedView ? ' is-embed' : ''}${view === 'dashboard' ? ' is-overview' : ''}${
                 isOneAiPage ? ' is-oneai' : ''
-              }${analysisView && view !== 'board' ? ' is-analysis-legacy' : ''}`}
+              }${analysisView && view !== 'board' && view !== 'analysisLegacy' ? ' is-analysis-legacy' : ''}`}
             >
               {children}
             </div>

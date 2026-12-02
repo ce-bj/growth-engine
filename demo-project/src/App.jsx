@@ -54,6 +54,7 @@ import EmailMarketingPage from "./components/EmailMarketingPage";
 import DataAnalysisNewPage from "./components/DataAnalysisNewPage";
 import { buildCampaignFromLeadGen, upsertCampaign } from "./automation/emailCampaignStore";
 import ProductEditPage from "./components/ProductEditPage";
+import { getProductById, toEditorProduct } from "./productStore";
 import BlankPortalPage from "./components/BlankPortalPage";
 import "./product-edit.css";
 import { parsePageDraftFromToolOutput, slimPageDraftForRequest } from "./templates/pageDraftUtils";
@@ -79,9 +80,8 @@ const CHAT_SCROLL_THRESHOLD = 80;
 const GROWTH_WORKBENCH_URL =
   import.meta.env.VITE_GROWTH_WORKBENCH_URL ||
   `http://${window.location.hostname || "127.0.0.1"}:5176/`;
-const PORTAL_TABS = ["概况", "网站管理", "营销管理", "客户管理", "数据分析-旧", "管理设置", "增长工作台"];
-const HASH_TABS = PORTAL_TABS.filter((t) => t !== "增长工作台");
-const BLANK_PORTAL_TABS = ["概况", "客户管理"];
+const PORTAL_PAGE_TABS = ["概况", "网站管理", "营销管理", "客户管理", "业务中心", "服务中心", "安全中心", "数据分析-旧", "管理设置"];
+const BLANK_PORTAL_TABS = ["概况", "客户管理", "业务中心", "服务中心", "安全中心"];
 
 function isAssistantEmbed() {
   try {
@@ -99,21 +99,37 @@ function isEmbeddedView() {
   }
 }
 
-// 打开数字门户且没有指定页签时，默认进入同一台主机的增长工作台（5176）。
-// 嵌入页（助手全页、悬浮窗、访客分析）留在当前地址。
-if (typeof window !== "undefined" && !isEmbeddedView()) {
-  const rawHash = decodeURIComponent((window.location.hash || "").replace(/^#/, ""));
-  if (!rawHash) window.location.replace(GROWTH_WORKBENCH_URL);
-}
-
-function openGrowthWorkbench() {
-  window.location.assign(GROWTH_WORKBENCH_URL);
+function readHash() {
+  return decodeURIComponent((window.location.hash || "").replace(/^#/, ""));
 }
 
 function tabFromHash() {
-  const hash = decodeURIComponent((window.location.hash || "").replace(/^#/, ""));
-  if (hash === "数据分析" || hash === "数据分析-新") return "数据分析-旧";
-  return HASH_TABS.includes(hash) ? hash : "概况";
+  const hash = readHash();
+  if (hash === "数据分析" || hash === "数据分析-新" || hash === "数据分析-旧") return "数据分析-旧";
+  return PORTAL_PAGE_TABS.includes(hash) ? hash : "概况";
+}
+
+function notifyHost(view, extra) {
+  if (typeof window === "undefined" || window.parent === window) return false;
+  window.parent.postMessage({ type: "growth-navigate", view, ...(extra || {}) }, "*");
+  return true;
+}
+
+// 门户顶栏已撤掉。单独打开时进入增长工作台对应页；嵌入页留在当前地址。
+if (typeof window !== "undefined" && !isEmbeddedView()) {
+  const rawHash = readHash();
+  if (!rawHash || rawHash === "增长工作台") {
+    window.location.replace(GROWTH_WORKBENCH_URL);
+  } else {
+    const url = new URL(GROWTH_WORKBENCH_URL, window.location.href);
+    url.searchParams.set("portal", tabFromHash());
+    window.location.replace(url.toString());
+  }
+}
+
+function openGrowthWorkbench() {
+  if (notifyHost("dashboard")) return;
+  window.location.assign(GROWTH_WORKBENCH_URL);
 }
 
 /* ═══════════════════════════════════════════
@@ -1301,6 +1317,50 @@ export default function App() {
   const [activeTab, setActiveTab] = useState(tabFromHash);
   const [activeView, setActiveView] = useState("list");
   const [editProduct, setEditProduct] = useState(null);
+  const [aiReadyContext, setAiReadyContext] = useState(null);
+  const [autoOpenAiStamp, setAutoOpenAiStamp] = useState(0);
+
+  const openProductForOptimize = useCallback((payload) => {
+    if (!payload) return;
+    const found = getProductById(payload.productId);
+    const editorProduct = found
+      ? toEditorProduct(found)
+      : {
+          id: payload.productId || `ai-${Date.now()}`,
+          name: payload.productName || "待优化产品",
+          category: payload.industry || "产品中心",
+          summary: "",
+          contentHtml: "",
+        };
+    setActiveTab("网站管理");
+    setEditProduct(editorProduct);
+    setAiReadyContext(payload);
+    setActiveView("edit");
+    setAutoOpenAiStamp((s) => s + 1);
+  }, []);
+
+  useEffect(() => {
+    try {
+      const raw = new URLSearchParams(window.location.search).get("pdpOptimize");
+      if (raw) {
+        const binary = atob(raw.replace(/-/g, "+").replace(/_/g, "/"));
+        const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+        const decoded = JSON.parse(new TextDecoder().decode(bytes));
+        openProductForOptimize(decoded);
+      }
+    } catch {
+      /* ignore malformed payload */
+    }
+    const onMessage = (event) => {
+      const data = event?.data;
+      if (!data || typeof data !== "object") return;
+      if (data.type === "growth-open-product-optimize" && data.payload) {
+        openProductForOptimize(data.payload);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [openProductForOptimize]);
   const [assistantOpen, setAssistantOpen] = useState(true);
   const [assistantDraft, setAssistantDraft] = useState("");
   const [assistantMessages, setAssistantMessages] = useState([{ id: "welcome", type: "welcome" }]);
@@ -1310,7 +1370,14 @@ export default function App() {
   const [sessionKindTab, setSessionKindTab] = useState(initialChat.kind || "history");
   const [workspace, setWorkspace] = useState("chat");
   const [automationTick, setAutomationTick] = useState(0);
-  const [emailHighlightId, setEmailHighlightId] = useState("");
+  const [emailHighlightId, setEmailHighlightId] = useState(() => {
+    if (tabFromHash() !== "营销管理") return "";
+    try {
+      return new URLSearchParams(window.location.search).get("highlight") || "";
+    } catch {
+      return "";
+    }
+  });
   const sessionKindRef = useRef(initialChat.kind || "history");
   const sessionIdRef = useRef(initialChat.sessionId);
   const workspaceRef = useRef("chat");
@@ -1914,8 +1981,10 @@ export default function App() {
 
   const handleOpenEmailDomainConfig = useCallback(() => {
     persistCurrentSession();
+    if (notifyHost("portalSettings")) return;
     setWorkspace("chat");
     setActiveTab("管理设置");
+    window.location.hash = "管理设置";
   }, [persistCurrentSession]);
 
   const handleOpenEmailMarketing = useCallback((msg) => {
@@ -1929,8 +1998,10 @@ export default function App() {
       buyers: msg?.buyers || [],
     });
     upsertCampaign(campaign);
+    if (notifyHost("portalMarketing", { highlightId: campaign.id })) return;
     setEmailHighlightId(campaign.id);
     setActiveTab("营销管理");
+    window.location.hash = "营销管理";
   }, [persistCurrentSession]);
 
   const handlePlanEnabled = useCallback(() => {
@@ -2863,68 +2934,24 @@ export default function App() {
         </div>
       )}
 
-      {/* Top bar */}
-      {!assistantEmbed && (
-      <div style={S.topbar}>
-        <div style={S.topbarLogo}>{Icons.grid} <span>数字门户</span></div>
-        <div className="topbar-nav" style={S.topbarNav}>
-          {PORTAL_TABS.map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => {
-                if (t === "增长工作台") {
-                  openGrowthWorkbench();
-                  return;
-                }
-                setActiveTab(t);
-                if (t === "网站管理") setActiveView("list");
-                if (decodeURIComponent((window.location.hash || "").replace(/^#/, "")) !== t) {
-                  window.location.hash = t;
-                }
-              }}
-              style={{
-                ...S.topbarNavItem,
-                opacity: activeTab === t ? 1 : 0.7,
-                borderBottom: activeTab === t ? "1.5px solid rgba(255,255,255,0.9)" : "1.5px solid transparent",
-                fontWeight: activeTab === t ? 600 : 400,
-              }}
-            >{t}</button>
-          ))}
-        </div>
-        <div style={S.topbarRight}>
-          <div style={{ ...S.modelBadge, display: "none" }} title="当前对话使用的模型">
-            <span style={{ opacity: 0.75 }}>模型</span>
-            <select
-              style={S.modelSelect}
-              value={selectedModel}
-              disabled={isSending || modelOptions.length === 0}
-              onChange={(e) => setSelectedModel(e.target.value)}
-            >
-              {(modelOptions.length ? modelOptions : [selectedModel || "加载中…"]).map((name) => (
-                <option key={name} value={name} style={{ color: "#111" }}>{name}</option>
-              ))}
-            </select>
-            {isSending && activeModel ? (
-              <span style={{ opacity: 0.65, fontSize: 10 }}>生成中</span>
-            ) : null}
-          </div>
-          <span>中企业测试有限公司</span>
-          <span style={{ width: 24, height: 24, background: "rgba(255,255,255,0.15)", borderRadius: "50%", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 11 }}>张</span>
-        </div>
-      </div>
-      )}
-
       {/* Main */}
       <div style={S.main}>
         {/* ── 网站管理 Tab ── */}
         {!assistantEmbed && activeTab === "网站管理" && (
           <SiteManageShell
             editing={activeView === "edit"}
-            onExitEdit={() => setActiveView("list")}
+            onExitEdit={() => {
+              setActiveView("list");
+              setAiReadyContext(null);
+            }}
             productList={(
               <ProductListPage
-                onEditProduct={(product) => { setEditProduct(product); setActiveView("edit"); setAssistantMessages([{ id: "welcome", type: "welcome" }]); }}
+                onEditProduct={(product) => {
+                  setEditProduct(product);
+                  setAiReadyContext(null);
+                  setActiveView("edit");
+                  setAssistantMessages([{ id: "welcome", type: "welcome" }]);
+                }}
               />
             )}
             productEdit={(
@@ -2933,7 +2960,42 @@ export default function App() {
                   <ProductEditPage
                     product={editProduct || {}}
                     onProductChange={setEditProduct}
-                    onBack={() => setActiveView("list")}
+                    aiReadyContext={aiReadyContext}
+                    autoOpenAiStamp={autoOpenAiStamp}
+                    onBack={() => {
+                      setActiveView("list");
+                      setAiReadyContext(null);
+                    }}
+                    onPublished={(published) => {
+                      try {
+                        window.parent?.postMessage(
+                          {
+                            type: "growth-product-published",
+                            productId: published.id,
+                            productName: published.name,
+                            fromAiReady: Boolean(aiReadyContext),
+                            moduleIds: (aiReadyContext?.modules || [])
+                              .filter((m) => m.status === "missing")
+                              .map((m) => m.id),
+                          },
+                          "*",
+                        );
+                      } catch {
+                        /* ignore */
+                      }
+                    }}
+                    onReturnAiReady={(productId) => {
+                      setActiveView("list");
+                      setAiReadyContext(null);
+                      try {
+                        window.parent?.postMessage(
+                          { type: "growth-return-ai-ready", productId },
+                          "*",
+                        );
+                      } catch {
+                        /* ignore */
+                      }
+                    }}
                   />
                 </div>
               </div>
@@ -2953,7 +3015,11 @@ export default function App() {
         )}
         {!assistantEmbed && activeTab === "数据分析-旧" && <DataAnalysisNewPage />}
         {BLANK_PORTAL_TABS.includes(activeTab) && !assistantEmbed && (
-          <BlankPortalPage title={activeTab} onOpenWorkbench={openGrowthWorkbench} />
+          <BlankPortalPage
+            title={activeTab}
+            onOpenWorkbench={openGrowthWorkbench}
+            actionLabel={isEmbeddedView() ? "返回增长首页" : "打开增长工作台"}
+          />
         )}
         {assistantEmbed && (
         <>

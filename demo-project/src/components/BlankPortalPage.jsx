@@ -2,22 +2,37 @@ import { C } from "../theme";
 
 const COPY = {
   概况: {
-    kicker: "数字门户 · 模拟页",
+    kicker: "数字门户 · 概况",
     title: "概况",
-    hint: "这页只占门户位置，不放运营助手。要对话请到增长工作台，点顶栏「AI运营助手」。",
+    hint: "这页目前只保留门户位置。增长相关操作在增长工作台里完成。",
   },
   客户管理: {
-    kicker: "数字门户 · 模拟页",
+    kicker: "数字门户 · 客户管理",
     title: "客户管理",
-    hint: "这页只占门户位置，不放运营助手。线索和跟进请到增长工作台的「线索管理」。",
+    hint: "这页目前只保留门户位置。线索和跟进在增长工作台里查看。",
+  },
+  业务中心: {
+    kicker: "数字门户 · 业务中心",
+    title: "业务中心",
+    hint: "这页目前只保留门户位置。",
+  },
+  服务中心: {
+    kicker: "数字门户 · 服务中心",
+    title: "服务中心",
+    hint: "这页目前只保留门户位置。",
+  },
+  安全中心: {
+    kicker: "数字门户 · 安全中心",
+    title: "安全中心",
+    hint: "这页目前只保留门户位置。",
   },
 };
 
-export default function BlankPortalPage({ title, onOpenWorkbench }) {
+export default function BlankPortalPage({ title, onOpenWorkbench, actionLabel = "打开增长工作台" }) {
   const copy = COPY[title] || {
     kicker: "数字门户 · 模拟页",
     title,
-    hint: "这页只占门户位置，不放运营助手。",
+    hint: "这页目前只保留门户位置。",
   };
 
   return (
@@ -91,7 +106,7 @@ export default function BlankPortalPage({ title, onOpenWorkbench }) {
               fontFamily: "inherit",
             }}
           >
-            打开增长工作台
+            {actionLabel}
           </button>
         ) : null}
       </div>

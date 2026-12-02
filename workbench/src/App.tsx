@@ -8,6 +8,8 @@ import {
   dataBoardUrl,
   marketingAgentUrl,
   opsAssistantUrl,
+  portalLegacyAnalysisUrl,
+  portalPageUrl,
   visitorAnalysisUrl,
 } from './components/EmbedFrame'
 import { FixDrawer } from './components/FixDrawer'
@@ -16,6 +18,7 @@ import { WorkbenchProvider, useWorkbench } from './context/WorkbenchContext'
 import { portalTheme } from './theme'
 import type { ViewId } from './types'
 import { isLegacyAnalysisView } from './data/analysisNav'
+import { isPortalView, portalTabOf } from './data/portalNav'
 import { AgentOverviewView } from './views/AgentOverviewView'
 import { LegacyAnalysisView } from './views/data-analysis/LegacyAnalysisView'
 import { GeoMonitorView } from './views/GeoMonitorView'
@@ -23,6 +26,8 @@ import { KnowledgeBaseView } from './views/KnowledgeBaseView'
 import { ScanProgressView } from './views/ScanProgressView'
 import { SettingsView } from './views/WeeklySettingsViews'
 import AIReady from './views/oneai/AIReady.jsx'
+import { getFaqs, replaceFaqs } from './views/oneai/faqStore.js'
+import { markProductPublishedFromWorkbench } from './views/oneai/pdpReadyStore.js'
 import Credits from './views/oneai/Credits.jsx'
 import 'antd/dist/reset.css'
 import './styles.css'
@@ -90,9 +95,31 @@ function withTask(url: string, handoff: AgentHandoff | null, view: string) {
   return next.toString()
 }
 
+function encodeJsonBase64Url(value: unknown) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value))
+  let binary = ''
+  bytes.forEach((byte) => {
+    binary += String.fromCharCode(byte)
+  })
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
 function Pages() {
-  const { view, toasts, dismissToast, navigate } = useWorkbench()
+  const { view, toasts, dismissToast, navigate, pushToast } = useWorkbench()
   const [handoff, setHandoff] = useState<AgentHandoff | null>(null)
+  const [portalHighlight, setPortalHighlight] = useState('')
+  const [portalContent, setPortalContent] = useState('')
+  const [portalPdpOptimize, setPortalPdpOptimize] = useState<{ encoded: string; stamp: number } | null>(null)
+  const [portalSeo, setPortalSeo] = useState<{ page: string; stamp: number } | null>(null)
+
+  useEffect(() => {
+    if (view !== 'portalMarketing') setPortalHighlight('')
+    if (view !== 'portalSite') {
+      setPortalContent('')
+      setPortalPdpOptimize(null)
+      setPortalSeo(null)
+    }
+  }, [view])
 
   useEffect(() => {
     const allowed = new Set(['marketing', 'assistant', 'content', 'visitor'])
@@ -104,8 +131,44 @@ function Pages() {
         focusKeys?: string[]
         lens?: 'funnel' | 'trend'
         task?: AgentTaskPayload
+        highlightId?: string
+        items?: unknown[]
+        productId?: string
+        productName?: string
+        fromAiReady?: boolean
+        moduleIds?: string[]
       } | null
       if (!data) return
+      if (data.type === 'growth-product-published' && data.productId) {
+        markProductPublishedFromWorkbench(data.productId, data.moduleIds)
+        pushToast(
+          'success',
+          `「${data.productName || '产品'}」已发布上线${data.fromAiReady ? '，AI Ready 已直接同步为「已通过（AI优化）」' : ''}`,
+        )
+        return
+      }
+      if (data.type === 'growth-return-ai-ready') {
+        setPortalPdpOptimize(null)
+        setHandoff({
+          view: 'ready',
+          stamp: Date.now(),
+          focusKey: 'readable-product',
+        })
+        navigate('ready')
+        return
+      }
+      if (data.type === 'growth-faq-ready') {
+        const target = event.source as Window | null
+        target?.postMessage({ type: 'growth-faq-sync', items: getFaqs() }, '*')
+        return
+      }
+      if (data.type === 'growth-faq-change' && Array.isArray(data.items)) {
+        replaceFaqs(data.items)
+        return
+      }
+      if (data.type === 'growth-navigate' && data.view === 'portalMarketing' && data.highlightId) {
+        setPortalHighlight(data.highlightId)
+      }
       if (data.type === 'growth-open-task' && data.view && allowed.has(data.view) && data.task?.title) {
         setHandoff({
           view: data.view,
@@ -151,13 +214,62 @@ function Pages() {
       navigate(targetView as ViewId)
     }
 
+    const onOpenPortalContent = (event: Event) => {
+      const detail = (event as CustomEvent<{ content?: string }>).detail
+      setPortalPdpOptimize(null)
+      setPortalSeo(null)
+      setPortalContent(detail?.content || '常见问题')
+      navigate('portalSite')
+    }
+
+    const onOpenPortalSeo = (event: Event) => {
+      const detail = (event as CustomEvent<{ page?: string }>).detail
+      setPortalContent('')
+      setPortalPdpOptimize(null)
+      setPortalSeo({ page: detail?.page || 'tdk', stamp: Date.now() })
+      navigate('portalSite')
+    }
+
+    const onOpenProductOptimize = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail
+      if (!detail) return
+      setPortalContent('')
+      setPortalSeo(null)
+      setPortalPdpOptimize({
+        encoded: encodeJsonBase64Url(detail),
+        stamp: Date.now(),
+      })
+      navigate('portalSite')
+    }
+
+    const onOpenAssistantTask = (event: Event) => {
+      const task = (event as CustomEvent<AgentTaskPayload>).detail
+      if (!task?.title) return
+      setPortalPdpOptimize(null)
+      setHandoff({
+        view: 'assistant',
+        stamp: Date.now(),
+        task: { ...task, view: 'assistant' },
+        focusKey: task.focusKey || task.id,
+      })
+      navigate('assistant')
+    }
+
     window.addEventListener('message', onMessage)
     window.addEventListener('growth-focus-strategy', onFocusStrategy)
+    window.addEventListener('growth-open-portal-content', onOpenPortalContent)
+    window.addEventListener('growth-open-portal-seo', onOpenPortalSeo)
+    window.addEventListener('growth-open-product-optimize', onOpenProductOptimize)
+    window.addEventListener('growth-open-assistant-task', onOpenAssistantTask)
     return () => {
       window.removeEventListener('message', onMessage)
       window.removeEventListener('growth-focus-strategy', onFocusStrategy)
+      window.removeEventListener('growth-open-portal-content', onOpenPortalContent)
+      window.removeEventListener('growth-open-portal-seo', onOpenPortalSeo)
+      window.removeEventListener('growth-open-product-optimize', onOpenProductOptimize)
+      window.removeEventListener('growth-open-assistant-task', onOpenAssistantTask)
     }
-  }, [navigate])
+  }, [navigate, pushToast])
 
   useEffect(() => {
     const normalized = view === 'intake' ? 'visitor' : view
@@ -167,7 +279,21 @@ function Pages() {
   return (
     <AdminShell>
       {view === 'board' && <EmbedFrame src={dataBoardUrl()} title="数据分析总览" />}
+      {view === 'analysisLegacy' && <EmbedFrame src={portalLegacyAnalysisUrl()} title="数据分析-旧" />}
       {isLegacyAnalysisView(view) && <LegacyAnalysisView view={view} />}
+      {isPortalView(view) && (
+        <EmbedFrame
+          key={`${view}-${view === 'portalMarketing' ? portalHighlight : ''}-${view === 'portalSite' ? portalContent : ''}-${view === 'portalSite' ? portalPdpOptimize?.stamp ?? '' : ''}-${view === 'portalSite' ? portalSeo?.stamp ?? '' : ''}`}
+          src={portalPageUrl(
+            portalTabOf(view) ?? '概况',
+            view === 'portalMarketing' ? portalHighlight : '',
+            view === 'portalSite' ? portalContent : '',
+            view === 'portalSite' ? portalPdpOptimize?.encoded ?? '' : '',
+            view === 'portalSite' ? portalSeo?.page ?? '' : '',
+          )}
+          title={portalTabOf(view) ?? '数字门户'}
+        />
+      )}
       {view === 'dashboard' && <AgentOverviewView />}
       {view === 'scanning' && <ScanProgressView />}
       {(view === 'visitor' || view === 'intake') && (

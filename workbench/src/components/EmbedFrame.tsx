@@ -62,6 +62,32 @@ export function opsAssistantFloatUrl() {
   return url.toString()
 }
 
+function portalOrigin() {
+  return lanServiceUrl(import.meta.env.VITE_PORTAL_URL, 5174, '/')
+}
+
+/** 数字门户里的某个顶栏页面，隐藏门户自己的顶栏后嵌入工作台。 */
+export function portalPageUrl(tab: string, highlightId = '', content = '', pdpOptimize = '', seo = '') {
+  const url = new URL(portalOrigin(), window.location.origin)
+  url.searchParams.set('embed', 'page')
+  if (highlightId) url.searchParams.set('highlight', highlightId)
+  if (content) url.searchParams.set('content', content)
+  if (pdpOptimize) {
+    url.searchParams.set('section', 'product')
+    url.searchParams.set('pdpOptimize', pdpOptimize)
+  }
+  if (seo) url.searchParams.set('seo', seo)
+  url.hash = tab
+  return url.toString()
+}
+
+/** 原「数据分析-旧」整页。 */
+export function portalLegacyAnalysisUrl() {
+  const url = new URL(portalOrigin(), window.location.origin)
+  url.searchParams.set('embed', 'visitor-analysis')
+  return url.toString()
+}
+
 export function EmbedFrame({ src, title }: { src: string; title: string }) {
   return (
     <div className="admin-embed-wrap">

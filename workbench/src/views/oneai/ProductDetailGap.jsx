@@ -1,6 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  getPdpReadyState,
+  markProductPublishedFromWorkbench,
+  resetPdpReadyState,
+  savePdpSupplied,
+  subscribePdpReadyState,
+} from './pdpReadyStore.js'
 
-const CHECKED = 100
+const CHECKED = 10
+const PAGE_SIZE = 10
 const FAILED = 0
 
 const BOLTS = [
@@ -96,7 +105,17 @@ const ISSUES = {
   },
 }
 
+const SHORT = {
+  'bolt-2': true,
+  'nut-1': true,
+}
+
 const FILE_ACCEPT = '.pdf,.xls,.xlsx,.doc,.docx,.jpg,.jpeg,.png'
+const ASSIST_STEP_MS = 700
+const ASSIST_TAIL_MS = 400
+const ASSIST_SHORT_STEPS = ['交给 AI 运营助手', '按产品标题和行业规范生成', '发布上线']
+const ASSIST_LONG_STEPS = ['交给 AI 运营助手', '按模块诊断和已补充资料生成', '发布上线']
+const ASSIST_BATCH_STEPS = ['交给 AI 运营助手', '逐个生成产品详情', '发布上线']
 
 const SHARED = [
   {
@@ -236,10 +255,46 @@ function evidenceText(item) {
   return [item.text, item.fileName ? `附件 ${item.fileName}` : ''].filter(Boolean).join(' · ')
 }
 
-export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
-  const [supplied, setSupplied] = useState({})
-  const [optimized, setOptimized] = useState({})
-  const [aiPassed, setAiPassed] = useState({})
+function AssistRunView({ run }) {
+  const percent = Math.round((Math.min(run.step, run.steps.length) / run.steps.length) * 100)
+  const spinning = run.step < run.steps.length
+  return (
+    <div className="pd-run" aria-live="polite">
+      <div className="pd-run-head">
+        {spinning ? <i className="spin" /> : <span className="pd-run-check">✓</span>}
+        <span>{spinning ? 'AI 运营助手正在执行' : 'AI 运营助手执行完成'}</span>
+        <span className="pd-run-pct">{percent}%</span>
+      </div>
+      <div className="pd-run-bar">
+        <span style={{ width: `${percent}%` }} />
+      </div>
+      <div className="pd-run-steps">
+        {run.steps.map((label, index) => (
+          <div key={label} className={`pd-run-step${index < run.step ? ' is-done' : ''}${index === run.step ? ' is-current' : ''}`}>
+            {index < run.step ? <span className="pd-run-check">✓</span> : index === run.step ? <i className="spin" /> : <span className="pd-run-dot" />}
+            <span>{label}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+const PRODUCT_IGNORE_REASONS = [
+  { id: 'keep', label: '客户确认保留原内容，不修改' },
+  { id: 'manual', label: '已在页面或后台手动修改，待重检验证' },
+  { id: 'mismatch', label: 'AI 建议与页面实际情况不符' },
+  { id: 'missing', label: '客户暂未提供相关资料/素材' },
+  { id: 'skip', label: '客户暂不需要展示该类内容' },
+  { id: 'later', label: '客户将在上线后自行处理' },
+  { id: 'other', label: '其他原因' },
+]
+
+export default function ProductDetailGap({ detecting, onResolved, onProductIgnored, onSettled, anchorId, edition = 'phase3' }) {
+  const [storeState, setStoreState] = useState(getPdpReadyState)
+  const supplied = storeState.supplied
+  const optimized = storeState.optimized
+  const aiPassed = storeState.aiPassed
   const [editing, setEditing] = useState(null)
   const [draft, setDraft] = useState(() => emptyDraft([]))
   const [namesOpen, setNamesOpen] = useState({})
@@ -250,14 +305,52 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
   const [note, setNote] = useState('')
   const [evidenceOpen, setEvidenceOpen] = useState({})
   const [detailOpen, setDetailOpen] = useState(true)
-  const [ownFocus, setOwnFocus] = useState(() => CATALOG.find((item) => ISSUES[item.id])?.id || null)
+  const [detailId, setDetailId] = useState(null)
+  const [queuePage, setQueuePage] = useState(1)
+  const [ownFocus, setOwnFocus] = useState(() => {
+    const snap = getPdpReadyState()
+    const firstPending = CATALOG.find((item) => ISSUES[item.id] && !snap.aiPassed?.[item.id])
+    return firstPending?.id || CATALOG.find((item) => ISSUES[item.id])?.id || null
+  })
   const [ownCategory, setOwnCategory] = useState('all')
   const [ownQuery, setOwnQuery] = useState('')
   const [ownStatus, setOwnStatus] = useState('pending')
+  const [ignored, setIgnored] = useState({})
+  const [ignoreOpen, setIgnoreOpen] = useState(false)
+  const [ignoreTargetId, setIgnoreTargetId] = useState(null)
+  const [ignoreType, setIgnoreType] = useState('missing')
+  const [ignoreNote, setIgnoreNote] = useState('')
+  const [assistRun, setAssistRun] = useState(null)
+  const assistTimers = useRef([])
+  const assistLock = useRef(false)
   const reported = useRef(false)
-  const optimizeTimer = useRef(0)
   const onResolvedRef = useRef(onResolved)
   onResolvedRef.current = onResolved
+
+  useEffect(() => subscribePdpReadyState(setStoreState), [])
+
+  useEffect(() => () => {
+    assistTimers.current.forEach((id) => window.clearTimeout(id))
+  }, [])
+
+  useEffect(() => {
+    if (!detailId && !ignoreOpen) return undefined
+    function onKey(event) {
+      if (event.key !== 'Escape') return
+      if (ignoreOpen) {
+        setIgnoreOpen(false)
+        return
+      }
+      setDetailId(null)
+    }
+    window.addEventListener('keydown', onKey)
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = previous
+    }
+  }, [detailId, ignoreOpen])
 
   function materialStatus(productId, moduleId) {
     if (optimized[productId]?.[moduleId]) return 'done'
@@ -302,47 +395,75 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
     return directLeft(product.id).length === 0 && sensitiveLeft(product).length === 0
   }
 
+  function confirmIgnore(product) {
+    if (ignoreType === 'other' && !ignoreNote.trim()) {
+      setError('请填写补充说明')
+      return
+    }
+    const reason = PRODUCT_IGNORE_REASONS.find((item) => item.id === ignoreType)
+    const record = { type: ignoreType, label: reason.label, note: ignoreNote.trim() }
+    setIgnored((current) => ({ ...current, [product.id]: record }))
+    setIgnoreOpen(false)
+    setIgnoreNote('')
+    setError('')
+    setOwnStatus('ignored')
+    setQueuePage(1)
+    onProductIgnored?.(product, record)
+  }
+
+  function restoreIgnored(product) {
+    setIgnored((current) => {
+      const next = { ...current }
+      delete next[product.id]
+      return next
+    })
+    setOwnStatus('pending')
+    setQueuePage(1)
+  }
+
   function canOptimize(product) {
     const sensitive = sensitiveLeft(product)
     if (sensitive.some((item) => item.status === 'pending')) return false
     return directLeft(product.id).length > 0 || sensitive.some((item) => item.status === 'supplied')
   }
 
-  const ownIssueProducts = CATALOG.filter((item) => ISSUES[item.id])
-  const pendingProducts = CATALOG.filter((item) => !isClear(item))
-  const passed = CHECKED - pendingProducts.length - FAILED
+  const ownIssueProducts = CATALOG.filter((item) => ISSUES[item.id] || SHORT[item.id] || aiPassed[item.id] || ignored[item.id])
+  const ignoredCount = ownIssueProducts.filter((item) => ignored[item.id]).length
+  const issuePending = ownIssueProducts.filter((item) => !isClear(item) && !ignored[item.id]).length
+  const passed = Math.max(0, CHECKED - issuePending - FAILED - ignoredCount)
   const ownProducts = ownIssueProducts.filter((item) => {
     if (ownStatus === 'checked') return true
     if (ownStatus === 'failed') return false
+    if (ownStatus === 'ignored') return Boolean(ignored[item.id])
+    if (ignored[item.id]) return false
     return isClear(item) ? ownStatus === 'passed' : ownStatus === 'pending'
   })
-  const readyProducts = ownProducts.filter((item) => canOptimize(item))
+  const readyProducts = ownProducts.filter((item) => !ignored[item.id] && !aiPassed[item.id] && (isShort(item) || canOptimize(item)))
   const readyModuleCount = readyProducts.reduce((sum, item) => sum + directLeft(item.id).length + sensitiveLeft(item).length, 0)
-  const readySharedOnly = CATALOG.filter((item) => !ISSUES[item.id] && canOptimize(item))
+  const readySharedOnly = CATALOG.filter((item) => !ISSUES[item.id] && !aiPassed[item.id] && canOptimize(item))
   const ownQueryText = ownQuery.trim()
   const ownShown = ownProducts.filter((item) => {
     if (ownCategory !== 'all' && item.category !== ownCategory) return false
     if (ownQueryText && !item.name.includes(ownQueryText)) return false
     return true
   })
-  const focusedProduct = ownShown.find((item) => item.id === ownFocus) || null
+  const focusedProduct = ownShown.find((item) => item.id === ownFocus) || ownShown[0] || null
 
   useEffect(() => {
-    if (pendingProducts.length === 0 && !reported.current) {
-      reported.current = true
-      onResolvedRef.current?.()
-    }
-  }, [pendingProducts.length])
-
-  useEffect(() => () => window.clearTimeout(optimizeTimer.current), [])
+    if (issuePending > 0 || reported.current) return
+    if (!Object.keys(ignored).length && !Object.keys(aiPassed).length) return
+    reported.current = true
+    const optimized = Object.keys(aiPassed).length > 0
+    if (optimized) onResolvedRef.current?.()
+    onSettled?.({ optimized, ignored })
+  }, [issuePending, ignored, aiPassed])
 
   useEffect(() => {
     if (!detecting) return
-    window.clearTimeout(optimizeTimer.current)
     reported.current = false
-    setSupplied({})
-    setOptimized({})
-    setAiPassed({})
+    setIgnored({})
+    setIgnoreOpen(false)
+    resetPdpReadyState()
     setEditing(null)
     setDraft(emptyDraft([]))
     setNamesOpen({})
@@ -388,13 +509,7 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
   }
 
   function markSupplied(moduleId, ids, text, fileName) {
-    setSupplied((current) => {
-      const next = { ...current }
-      ids.forEach((id) => {
-        next[id] = { ...(next[id] || {}), [moduleId]: { text, fileName } }
-      })
-      return next
-    })
+    savePdpSupplied(moduleId, ids, text, fileName)
   }
 
   function submitShared(shared, ids) {
@@ -414,8 +529,12 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
       markSupplied(shared.id, chosen, payload.text, payload.fileName)
       setEditing(null)
       setBusy('')
-      setNote(`已为 ${chosen.length} 个产品补充「${shared.name}」。`)
-    }, 500)
+      setNote(
+        edition === 'phase2'
+          ? `已为 ${chosen.length} 个产品补充「${shared.name}」。资料齐了就可以执行优化，由 AI 运营助手生成并发布。`
+          : `已为 ${chosen.length} 个产品补充「${shared.name}」，点击「执行优化」将自动带入独立工作台。`,
+      )
+    }, 350)
   }
 
   function submitProduct(product, module) {
@@ -430,49 +549,133 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
       markSupplied(module.id, [product.id], payload.text, payload.fileName)
       setProductForm(null)
       setBusy('')
-      setNote(`已为「${product.name}」补充${module.name}。`)
-    }, 500)
+      setNote(
+        edition === 'phase2'
+          ? `已为「${product.name}」补充${module.name}。资料齐了就可以执行优化，由 AI 运营助手生成并发布。`
+          : `已为「${product.name}」补充${module.name}，可点击「执行优化」进入独立弹窗工作台审校。`,
+      )
+    }, 350)
   }
 
-  function finishOptimize(ready) {
-    setOptimized((current) => {
-      const next = { ...current }
-      ready.forEach((product) => {
-        const bag = { ...(next[product.id] || {}) }
-        directLeft(product.id).forEach((item) => {
-          bag[item.id] = true
-        })
-        sensitiveLeft(product)
-          .filter((item) => item.status === 'supplied')
-          .forEach((item) => {
-            bag[item.id] = true
-          })
-        next[product.id] = bag
-      })
-      return next
-    })
-    setAiPassed((current) => {
-      const next = { ...current }
-      ready.forEach((product) => {
-        next[product.id] = true
-      })
-      return next
-    })
-    setBusy('')
-    setNote(`已优化 ${ready.length} 个产品。`)
+  function isShort(product) {
+    return Boolean(SHORT[product.id]) && !aiPassed[product.id]
   }
 
-  function optimizeProducts(products) {
-    const ready = products.filter((item) => canOptimize(item))
-    if (!ready.length || busy) return
-    window.clearTimeout(optimizeTimer.current)
-    setBusy('process')
+  function hasBrief(product) {
+    const item = supplied[product.id]?.brief
+    return Boolean(item && (item.text || item.fileName))
+  }
+
+  function submitShort(product) {
+    if (!productDraft.text.trim() && !productDraft.fileName) {
+      setError('先填写资料，或上传文件')
+      return
+    }
+    const payload = { text: productDraft.text.trim(), fileName: productDraft.fileName }
+    setBusy(`${product.id}-brief`)
     setError('')
-    setNote('')
-    optimizeTimer.current = window.setTimeout(() => {
-      setBusy('recheck')
-      optimizeTimer.current = window.setTimeout(() => finishOptimize(ready), 4000)
-    }, 5000)
+    window.setTimeout(() => {
+      markSupplied('brief', [product.id], payload.text, payload.fileName)
+      setProductForm(null)
+      setBusy('')
+      setNote(`已为「${product.name}」补充资料。可以按这些资料优化，也可以直接按产品标题和行业规范优化。`)
+    }, 350)
+  }
+
+  function openWorkbenchForProduct(product) {
+    if (!product || busy) return
+    if (isShort(product)) {
+      const brief = supplied[product.id]?.brief
+      window.dispatchEvent(
+        new CustomEvent('growth-open-product-optimize', {
+          detail: {
+            source: 'ai_ready',
+            productId: product.id,
+            productName: product.name,
+            industry: '紧固件',
+            category: CATEGORY_LABEL[product.category] || '紧固件',
+            short: true,
+            basis: brief && (brief.text || brief.fileName) ? 'title-industry-material' : 'title-industry',
+            modules: [],
+            supplied: brief ? { brief: { text: brief.text || '', fileName: brief.fileName || '' } } : {},
+            note: '正文少于 300 字，未调用大模型做模块诊断。按产品标题和行业规范生成，已补充的资料一并带上。',
+            traceHint: `${product.id}-${Date.now()}`,
+          },
+        }),
+      )
+      return
+    }
+    const rows = moduleRows(product)
+    const suppliedMap = {}
+    Object.entries(supplied[product.id] || {}).forEach(([modId, val]) => {
+      if (val && (val.text || val.fileName)) {
+        suppliedMap[modId] = { text: val.text || '', fileName: val.fileName || '' }
+      }
+    })
+    const payload = {
+      source: 'ai_ready',
+      productId: product.id,
+      productName: product.name,
+      industry: '紧固件',
+      category: CATEGORY_LABEL[product.category] || '紧固件',
+      modules: rows.map((m) => ({
+        id: m.id,
+        name: m.name,
+        status: m.status === 'pass' || m.status === 'done' ? 'pass' : 'missing',
+        tag: m.tag,
+        exists: Boolean(m.exists),
+        comment: m.comment,
+        suggestion: m.suggestion,
+        sensitive: Boolean(m.sensitive),
+      })),
+      supplied: suppliedMap,
+      traceHint: `${product.id}-${Date.now()}`,
+    }
+    window.dispatchEvent(new CustomEvent('growth-open-product-optimize', { detail: payload }))
+  }
+
+  function finishAssist(ids) {
+    assistLock.current = false
+    ids.forEach((id) => markProductPublishedFromWorkbench(id))
+    setAssistRun(null)
+    setOwnStatus('passed')
+    setNote(
+      ids.length === 1
+        ? `「${BY_ID[ids[0]].name}」已由 AI 运营助手发布，放入已通过，标记为 AI优化完成。`
+        : `${ids.length} 个产品已由 AI 运营助手发布，放入已通过，标记为 AI优化完成。`,
+    )
+  }
+
+  function startAssist(ids, steps) {
+    if (!ids.length || assistRun || busy || assistLock.current) return
+    assistLock.current = true
+    assistTimers.current.forEach((id) => window.clearTimeout(id))
+    setAssistRun({ ids, steps, step: 0 })
+    const timers = steps.map((_, index) =>
+      window.setTimeout(() => {
+        setAssistRun((current) => (current ? { ...current, step: index + 1 } : current))
+      }, ASSIST_STEP_MS * (index + 1)),
+    )
+    timers.push(window.setTimeout(() => finishAssist(ids), ASSIST_STEP_MS * steps.length + ASSIST_TAIL_MS))
+    assistTimers.current = timers
+  }
+
+  function runOptimize(product) {
+    if (!product || busy || assistRun) return
+    if (edition === 'phase2') {
+      startAssist([product.id], SHORT[product.id] ? ASSIST_SHORT_STEPS : ASSIST_LONG_STEPS)
+      return
+    }
+    openWorkbenchForProduct(product)
+  }
+
+  function runBatch() {
+    if (!readyProducts.length || busy || assistRun) return
+    if (edition === 'phase2') {
+      startAssist(readyProducts.map((item) => item.id), ASSIST_BATCH_STEPS)
+      return
+    }
+    openWorkbenchForProduct(readyProducts[0])
   }
 
   function toggleEvidence(key) {
@@ -557,6 +760,74 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
     setDraft((current) => ({ ...current, picked: { ...current.picked, [id]: !current.picked[id] } }))
   }
 
+  function analysisParts(product) {
+    if (ignored[product.id]) return ['已忽略']
+    if (assistRun?.ids.includes(product.id)) return ['执行中']
+    if (aiPassed[product.id]) return edition === 'phase2' ? ['已通过', 'AI优化完成'] : ['已通过']
+    if (isClear(product)) return ['已通过']
+    if (isShort(product)) return hasBrief(product) ? ['内容过少', '已补充资料'] : ['内容过少']
+    const waiting = sensitiveLeft(product).filter((item) => item.status === 'pending').length
+    const direct = directLeft(product.id).length
+    const parts = []
+    if (!waiting && !direct) parts.push('待确认检测结果')
+    if (waiting) parts.push(`待补充 ${waiting}`)
+    if (direct) parts.push(`可优化 ${direct}`)
+    return parts
+  }
+
+  function analysisTone(part) {
+    if (part === '内容过少' || part.startsWith('待补充') || part === '已忽略') return 'is-warning'
+    if (part.startsWith('可优化')) return 'is-direct'
+    if (part === '已通过' || part === 'AI优化完成') return 'is-pass'
+    if (part === '执行中') return 'is-direct'
+    return 'is-processing'
+  }
+
+  function openIgnore(product) {
+    setIgnoreTargetId(product.id)
+    setIgnoreOpen(true)
+    setError('')
+    setIgnoreNote('')
+  }
+
+  function closeDetail() {
+    setDetailId(null)
+    setIgnoreOpen(false)
+  }
+
+  function nextStep(product) {
+    if (isShort(product) && !ignored[product.id]) return 'short'
+    if (ignored[product.id] || isClear(product) || aiPassed[product.id]) return 'view'
+    if (sensitiveLeft(product).some((item) => item.status === 'pending')) return 'supply'
+    if (canOptimize(product)) return 'optimize'
+    return 'view'
+  }
+
+  function openDetail(product, supply) {
+    setDetailId(product.id)
+    setOwnFocus(product.id)
+    setIgnoreOpen(false)
+    setError('')
+    if (!supply) {
+      setProductForm(null)
+      return
+    }
+    if (isShort(product)) {
+      setProductForm({ productId: product.id, moduleId: 'brief' })
+      setProductDraft({ text: '', fileName: '' })
+      return
+    }
+    const pending = sensitiveLeft(product).filter((item) => item.status === 'pending')
+    const first = pending.find((item) => item.id === 'spec') || pending[0]
+    setProductForm(first ? { productId: product.id, moduleId: first.id } : null)
+    setProductDraft({ text: '', fileName: '' })
+  }
+
+  const queue = ownProducts
+  const pageCount = Math.max(1, Math.ceil(queue.length / PAGE_SIZE))
+  const safePage = Math.min(queuePage, pageCount)
+  const pageRows = queue.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
+
   return (
     <section className="pd-panel" id={anchorId || undefined}>
       <div className="pd-head">
@@ -578,13 +849,21 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
       <div className="pd-stats">
         {[
           ['checked', `已检测 ${CHECKED}`],
-          ['pending', `待处理 ${pendingProducts.length}`],
+          ['pending', `待处理 ${issuePending}`],
           ['passed', `已通过 ${passed}`],
-          ['failed', `检测失败 ${FAILED}`],
+          ['ignored', `已忽略 ${ignoredCount}`],
+          ['failed', `优化失败 ${FAILED}`],
         ].map(([key, label]) => (
           <button key={key} type="button" className={ownStatus === key ? 'is-on' : ''} aria-pressed={ownStatus === key} onClick={() => {
             setOwnStatus(key)
-            setOwnFocus(key === 'pending' ? CATALOG.find((item) => ISSUES[item.id] && !isClear(item))?.id || null : null)
+            setQueuePage(1)
+            setOwnFocus(
+              key === 'pending'
+                ? CATALOG.find((item) => ISSUES[item.id] && !isClear(item) && !ignored[item.id])?.id || null
+                : key === 'ignored'
+                  ? CATALOG.find((item) => ignored[item.id])?.id || null
+                  : null,
+            )
             setOwnCategory('all')
             setOwnQuery('')
           }}>
@@ -602,90 +881,250 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
       {detailOpen ? (
       <>
       <h5 className="pd-label">本产品自己的问题</h5>
-      {ownStatus === 'passed' || ownStatus === 'failed' ? null : (
+      {ownStatus === 'passed' || ownStatus === 'failed' || ownStatus === 'ignored' ? null : (
       <>
       <div className="pd-batch">
-        {readyProducts.length ? <span>{readyProducts.length} 个产品可以优化 {readyModuleCount} 项。</span> : null}
-        <button type="button" className={`pd-btn${readyProducts.length ? ' is-primary' : ''}`} disabled={!readyProducts.length || !!busy} onClick={() => optimizeProducts(readyProducts)}>
-          优化这 {readyModuleCount} 项
+        <button
+          type="button"
+          className={`pd-btn${readyProducts.length ? ' is-primary' : ''}`}
+          disabled={!readyProducts.length || !!busy || !!assistRun}
+          onClick={runBatch}
+        >
+          {`一键优化 ${readyProducts.length} 个产品详情`}
         </button>
+        {assistRun ? <AssistRunView run={assistRun} /> : null}
       </div>
-      {readySharedOnly.length ? (
-        <article className="pd-product">
-          <div className="pd-product-top">
-            <b>{readySharedOnly.length} 个产品的共用资料已补充，尚未优化</b>
-          </div>
-          <ul>
-            {evidenceGroups(readySharedOnly).map((group) => {
-              const viewKey = `batch:${group.key}`
-              return (
-                <li key={group.key}>
-                  <span className="pd-tag is-supplied">已补充资料可优化</span>
-                  <strong>{group.name}</strong>
-                  <span>{group.ids.length} 个产品</span>
-                  <button type="button" className="pd-link" onClick={() => toggleEvidence(viewKey)}>
-                    {evidenceOpen[viewKey] ? '收起资料' : '查看资料'}
-                  </button>
-                  {evidenceOpen[viewKey] ? <EvidenceView text={group.text} fileName={group.fileName} /> : null}
-                </li>
-              )
-            })}
-          </ul>
-          <div className="pd-actions">
-            <button type="button" className="pd-btn is-primary" disabled={!!busy} onClick={() => optimizeProducts(readySharedOnly)}>
-              优化这 {readySharedOnly.length} 个产品
-            </button>
-          </div>
-        </article>
-      ) : null}
       </>
       )}
       {ownProducts.length ? (
         <>
-          <div className="pd-own-nav">
-            <input value={ownQuery} placeholder="搜索产品名" onChange={(event) => setOwnQuery(event.target.value)} />
-            <div className="pd-pick-tabs">
-              <button type="button" className={ownCategory === 'all' ? 'is-on' : ''} onClick={() => setOwnCategory('all')}>
-                全部 {ownProducts.length}
-              </button>
-              {categoriesIn(ownProducts.map((item) => item.id)).map((item) => (
-                <button key={item.key} type="button" className={ownCategory === item.key ? 'is-on' : ''} onClick={() => setOwnCategory(item.key)}>
-                  {CATEGORY_LABEL[item.key]} {item.count}
+          <table className="pd-queue">
+            <thead>
+              <tr>
+                <th>产品</th>
+                <th>URL</th>
+                <th>分析结果</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pageRows.map((product) => {
+                const step = nextStep(product)
+                return (
+                  <tr key={product.id}>
+                    <td className="pd-name">{product.name}</td>
+                    <td className="pd-url">{`/product_detail/${product.id}.html`}</td>
+                    <td>
+                      <div className="pd-analysis">
+                        {analysisParts(product).map((part) => (
+                          <span key={part} className={`pd-badge ${analysisTone(part)}`}>
+                            {part}
+                          </span>
+                        ))}
+                        <button type="button" className="pd-text-link" onClick={() => openDetail(product, false)}>
+                          详情
+                        </button>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="pd-ops">
+                        {assistRun?.ids.includes(product.id) ? (
+                          <span className="pd-running">
+                            <i className="spin" /> 执行中
+                          </span>
+                        ) : step === 'short' ? (
+                          <>
+                            <button type="button" className="pd-cell-btn" onClick={() => openDetail(product, true)}>
+                              补充资料
+                            </button>
+                            <button type="button" className="pd-cell-btn is-primary" disabled={!!busy} onClick={() => runOptimize(product)}>
+                              优化
+                            </button>
+                          </>
+                        ) : step === 'supply' ? (
+                          <button type="button" className="pd-cell-btn is-primary" onClick={() => openDetail(product, true)}>
+                            补充资料
+                          </button>
+                        ) : step === 'optimize' ? (
+                          <button type="button" className="pd-cell-btn is-primary" disabled={!!busy} onClick={() => runOptimize(product)}>
+                            优化
+                          </button>
+                        ) : (
+                          <button type="button" className="pd-cell-btn" onClick={() => (edition === 'phase2' ? openDetail(product, false) : runOptimize(product))}>
+                            去查看
+                          </button>
+                        )}
+                        {!assistRun?.ids.includes(product.id) && step !== 'view' ? (
+                          <button type="button" className="pd-cell-btn" onClick={() => openIgnore(product)}>
+                            忽略
+                          </button>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          <div className="pd-pager">
+            <span>{`共 ${queue.length} 个产品`}</span>
+            {pageCount > 1 ? (
+              <span>
+                <button type="button" disabled={safePage <= 1} onClick={() => setQueuePage(safePage - 1)}>
+                  上一页
                 </button>
-              ))}
-            </div>
-            <div className="pd-chips">
-              {ownShown.map((product) => (
-                <button
-                  key={product.id}
-                  type="button"
-                  className={`pd-chip${focusedProduct?.id === product.id ? ' is-on' : ''}${canOptimize(product) ? ' is-ready' : ''}`}
-                  onClick={() => {
-                    setOwnFocus(focusedProduct?.id === product.id ? null : product.id)
-                    setProductForm(null)
-                    setError('')
-                  }}
-                >
-                  {product.name}
-                  {ownStatus === 'passed' && aiPassed[product.id] ? <span className="pd-ai-pass">AI优化通过</span> : null}
+                <b>{safePage}</b>
+                <button type="button" disabled={safePage >= pageCount} onClick={() => setQueuePage(safePage + 1)}>
+                  下一页
                 </button>
-              ))}
-            </div>
-            {ownShown.length ? null : <span className="pd-hint">这个分类里没有叫这个名字的产品</span>}
+              </span>
+            ) : (
+              <b>1</b>
+            )}
           </div>
-          {focusedProduct ? (
-            (() => {
-              const product = focusedProduct
+          {detailId && BY_ID[detailId] ? createPortal(
+            <div className="pd-dialog-mask" onClick={closeDetail}>
+              <div className="pd-dialog" role="dialog" aria-modal="true" aria-labelledby="pd-dialog-title" onClick={(event) => event.stopPropagation()}>
+                <header className="pd-dialog-head">
+                  <h3 id="pd-dialog-title">
+                    {BY_ID[detailId].name}
+                    <span className="pd-dialog-sub">{CATEGORY_LABEL[BY_ID[detailId].category]}</span>
+                  </h3>
+                  <button type="button" className="pd-dialog-close" aria-label="关闭" onClick={closeDetail}>
+                    ×
+                  </button>
+                </header>
+            {(() => {
+              const product = BY_ID[detailId]
+              const runningHere = assistRun?.ids.includes(product.id)
+              if (runningHere) {
+                return (
+                  <div className="pd-dialog-body">
+                    <AssistRunView run={assistRun} />
+                  </div>
+                )
+              }
+              if (ignored[product.id]) {
+                const record = ignored[product.id]
+                return (
+                  <>
+                    <div className="pd-dialog-body">
+                      <article className="pd-product">
+                        <div className="pd-product-top">
+                          <span className="pd-tag is-wait">已忽略</span>
+                        </div>
+                        <p className="pd-short-lead">
+                          {record.label}
+                          {record.note ? `。${record.note}` : ''}
+                        </p>
+                      </article>
+                    </div>
+                    <footer className="pd-dialog-foot">
+                      <span className="pd-action-hint">已放入「已忽略」。</span>
+                      <button type="button" className="pd-btn" onClick={() => restoreIgnored(product)}>
+                        恢复处理
+                      </button>
+                    </footer>
+                  </>
+                )
+              }
+              if (edition === 'phase2' && aiPassed[product.id] && SHORT[product.id]) {
+                return (
+                  <>
+                    <div className="pd-dialog-body">
+                      <article className="pd-product">
+                        <div className="pd-product-top">
+                          <span className="pd-tag is-ai">AI优化完成</span>
+                        </div>
+                        <p className="pd-short-lead">原文内容过少，AI已优化完成。</p>
+                      </article>
+                    </div>
+                  </>
+                )
+              }
+              if (edition === 'phase2' && aiPassed[product.id]) {
+                const rows = moduleRows(product)
+                return (
+                  <>
+                    <div className="pd-dialog-body">
+                      <article className="pd-product">
+                        <div className="pd-product-top">
+                          <span className="pd-tag is-ai">AI优化完成</span>
+                        </div>
+                        <p className="pd-short-lead">正文达到 300 字，已完成模块诊断。AI 运营助手按诊断结果和已补充资料生成并发布上线。合格模块保持原内容，其余模块已改写。</p>
+                        <ul>
+                          {rows.map((module) => (
+                            <li key={module.id} className="pd-mod">
+                              <div className="pd-mod-side">
+                                <strong>{module.name}</strong>
+                                <span className={`pd-tag ${module.tone === 'pass' ? 'is-pass' : 'is-supplied'}`}>{module.tag}</span>
+                              </div>
+                              <p className="pd-review">{reviewSentence(module)}</p>
+                            </li>
+                          ))}
+                        </ul>
+                      </article>
+                    </div>
+                    <footer className="pd-dialog-foot">
+                      <span className="pd-action-hint">以上为发布后的模块结果。</span>
+                    </footer>
+                  </>
+                )
+              }
+              if (isShort(product)) {
+                const brief = supplied[product.id]?.brief
+                return (
+                  <>
+                    <div className="pd-dialog-body">
+                      <article className="pd-product">
+                        <div className="pd-product-top">
+                          <span className="pd-tag is-wait">内容过少</span>
+                        </div>
+                        <p className="pd-short-lead">正文少于 300 字，可以先补充规格、场景等资料，AI再根据资料、产品标题、行业规范优化；也可以不补充，AI直接按产品标题和行业规范优化。</p>
+                        {brief && (brief.text || brief.fileName) ? <p className="pd-short-brief">已补充：{brief.text || brief.fileName}</p> : null}
+                        {productForm?.productId === product.id ? (
+                          <div className="pd-form">
+                            <textarea value={productDraft.text} placeholder="可写规格、用途、材质等。例如：直径 6 mm，长度 20 mm，用于机械装配" onChange={(event) => setProductDraft((current) => ({ ...current, text: event.target.value }))} />
+                            <FilePick fileName={productDraft.fileName} onPick={(fileName) => setProductDraft((current) => ({ ...current, fileName }))} />
+                            {error && !ignoreOpen ? <p className="pd-error">{error}</p> : null}
+                            <button type="button" className="pd-btn is-primary" disabled={!!busy} onClick={() => submitShort(product)}>
+                              保存资料
+                            </button>
+                          </div>
+                        ) : (
+                          <button type="button" className="pd-btn" onClick={() => openDetail(product, true)}>
+                            补充资料
+                          </button>
+                        )}
+                      </article>
+                    </div>
+                    <footer className="pd-dialog-foot">
+                      <button type="button" className="pd-btn is-primary" disabled={!!busy || Boolean(ignored[product.id])} onClick={() => runOptimize(product)}>
+                        优化
+                      </button>
+                      {ignored[product.id] ? (
+                        <span className="pd-action-hint">已忽略：{ignored[product.id].label}{ignored[product.id].note ? `。${ignored[product.id].note}` : ''}</span>
+                      ) : (
+                        <button type="button" className="pd-btn" onClick={() => openIgnore(product)}>
+                          忽略此产品
+                        </button>
+                      )}
+                    </footer>
+                  </>
+                )
+              }
               const rows = moduleRows(product)
               const sensitive = rows.filter((module) => module.sensitive && module.status !== 'done' && module.status !== 'pass')
               const allowed = canOptimize(product)
               return (
+              <>
+              <div className="pd-dialog-body">
               <article className="pd-product">
-                <div className="pd-product-top">
-                  <b>{product.name}</b>
-                  {ownStatus === 'passed' && aiPassed[product.id] ? <span className="pd-tag is-ai">AI优化通过</span> : null}
-                  <em>{CATEGORY_LABEL[product.category]}</em>
-                </div>
+                {ownStatus === 'passed' && aiPassed[product.id] ? (
+                  <div className="pd-product-top">
+                    <span className="pd-tag is-ai">AI优化通过</span>
+                  </div>
+                ) : null}
                 <ul>
                   {rows.map((module) => {
                     const viewKey = `${product.id}:${module.id}`
@@ -731,7 +1170,7 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
                       onChange={(event) => setProductDraft((current) => ({ ...current, text: event.target.value }))}
                     />
                     <FilePick fileName={productDraft.fileName} onPick={(fileName) => setProductDraft((current) => ({ ...current, fileName }))} />
-                    {error ? <p className="pd-error">{error}</p> : null}
+                    {error && !ignoreOpen ? <p className="pd-error">{error}</p> : null}
                     <button
                       type="button"
                       className="pd-btn is-primary"
@@ -742,14 +1181,59 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
                     </button>
                   </div>
                 ) : null}
-                <div className="pd-actions">
-                  <button type="button" className={`pd-btn${allowed ? ' is-primary' : ''}`} disabled={!allowed || !!busy} onClick={() => optimizeProducts([product])}>
-                    {busy === 'process' ? '正在处理' : busy === 'recheck' ? '复检中' : '优化该产品'}
-                  </button>
-                </div>
               </article>
+              </div>
+              <footer className="pd-dialog-foot">
+                  {isClear(product) ? (
+                    <>
+                      <span className="pd-action-hint">
+                        {edition === 'phase2' ? '已发布上线。需要再改时，交给 AI 运营助手执行。' : '已在产品编辑页发布上线，直接同步为「已通过（AI优化）」。'}
+                      </span>
+                      <button type="button" className="pd-btn" onClick={() => runOptimize(product)}>
+                        {edition === 'phase2' ? '再次优化' : '前往工作台再次优化'}
+                      </button>
+                    </>
+                  ) : allowed ? (
+                    <>
+                      <span className="pd-action-hint">
+                        {edition === 'phase2'
+                          ? '由 AI 运营助手按诊断结果和已补充资料生成，并直接发布上线。'
+                          : '透传锁定行业「紧固件」+ 12 项诊断清单（合格模块原样不动）+ 已补充资料，自动首轮生成'}
+                      </span>
+                      <button type="button" className="pd-btn is-primary" disabled={!!busy} onClick={() => runOptimize(product)}>
+                        {edition === 'phase2' ? '执行优化' : '执行优化（进入独立工作台）'}
+                      </button>
+                    </>
+                  ) : edition === 'phase2' ? (
+                    <>
+                      <span className="pd-action-hint">仍有待补充事实，补齐后再执行优化。</span>
+                      <button type="button" className="pd-btn" disabled>
+                        补齐资料后执行优化
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="pd-action-hint">仍有待补充事实，建议先在上方补充后再优化；也可直接进入工作台诚实留白。</span>
+                      <button type="button" className="pd-btn" disabled={!!busy} onClick={() => openWorkbenchForProduct(product)}>
+                        跳过补充，进工作台留白
+                      </button>
+                      <button type="button" className="pd-btn" disabled>
+                        补齐资料后执行优化
+                      </button>
+                    </>
+                  )}
+                  {!ignored[product.id] && !isClear(product) ? (
+                    <button type="button" className="pd-btn" onClick={() => openIgnore(product)}>
+                      忽略此产品
+                    </button>
+                  ) : null}
+              </footer>
+              </>
               )
-            })()
+            })()}
+              </div>
+            </div>,
+            document.body,
           ) : null}
         </>
       ) : (
@@ -758,166 +1242,64 @@ export default function ProductDetailGap({ detecting, onResolved, anchorId }) {
             ? '没有检测失败的产品。'
             : ownStatus === 'passed'
               ? '没有已通过、且带有本产品自己问题的产品。'
-              : ownStatus === 'checked'
-                ? '没有已检测、且带有本产品自己问题的产品。'
-                : '没有待处理、且带有本产品自己问题的产品。'}
+              : ownStatus === 'ignored'
+                ? '没有已忽略的产品。'
+                : ownStatus === 'checked'
+                  ? '没有已检测、且带有本产品自己问题的产品。'
+                  : '没有待处理、且带有本产品自己问题的产品。'}
         </p>
       )}
-      <h5 className="pd-label">共用事实</h5>
-      <div className="pd-stack">
-        {SHARED.map((shared) => {
-          const waiting = pendingIds(shared)
-          const filled = suppliedIds(shared)
-          const groups = groupsOf(shared.id, filled)
-          const chosen = editing === shared.id ? scopeIds(waiting) : []
-          const pickCategories = categoriesIn(waiting)
-          const pickCategory = pickCategories.some((item) => item.key === draft.pickCategory) ? draft.pickCategory : pickCategories[0]?.key
-          const pickQuery = draft.query.trim()
-          const pickPool = pickQuery ? waiting.filter((id) => BY_ID[id].name.includes(pickQuery)) : waiting.filter((id) => BY_ID[id].category === pickCategory)
-          if (!waiting.length && !filled.length) return null
-          return (
-            <article key={shared.id} className="pd-fact">
-              {groups.map((group) => (
-                <div key={group.key} className="pd-done">
-                  <b>
-                    {shared.name} 已补充资料可优化 · {group.ids.length} 个产品，尚未优化
-                  </b>
-                  <p>{evidenceText(group)}</p>
-                  <button type="button" className="pd-link" onClick={() => setNamesOpen((current) => ({ ...current, [group.key]: !current[group.key] }))}>
-                    {namesOpen[group.key] ? '收起名单' : '查看名单'}
-                  </button>
-                  {namesOpen[group.key] ? (
-                    <div className="pd-names">
-                      {group.ids.map((id) => (
-                        <span key={id}>{BY_ID[id].name}</span>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ))}
-              {waiting.length ? (
-                <>
-                  <div className="pd-fact-top">
-                    <div>
-                      <b>{shared.name}</b>
-                      <em>{waiting.length} 个产品待补充资料</em>
-                    </div>
-                    {editing === shared.id ? (
-                      <button type="button" className="pd-btn" onClick={() => setEditing(null)}>
-                        收起
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="pd-btn is-primary"
-                        onClick={() => {
-                          setEditing(shared.id)
-                          setDraft(emptyDraft(waiting))
-                          setProductForm(null)
-                          setError('')
-                        }}
-                      >
-                        填写并指定范围
-                      </button>
-                    )}
-                  </div>
-                  <p className="pd-review">{reviewSentence(shared.id === 'pack' ? PACK_GAP : SERVICE_GAP)}</p>
-                  <button type="button" className="pd-link" onClick={() => setNamesOpen((current) => ({ ...current, [shared.id]: !current[shared.id] }))}>
-                    {namesOpen[shared.id] ? '收起产品' : `查看这 ${waiting.length} 个产品`}
-                  </button>
-                  {namesOpen[shared.id] ? (
-                    <div className="pd-names">
-                      {waiting.map((id) => (
-                        <span key={id}>{BY_ID[id].name}</span>
-                      ))}
-                    </div>
-                  ) : null}
-                  {editing === shared.id ? (
-                    <div className="pd-form">
-                      <textarea value={draft.text} placeholder={shared.placeholder} onChange={(event) => setDraft((current) => ({ ...current, text: event.target.value }))} />
-                      <FilePick fileName={draft.fileName} onPick={(fileName) => setDraft((current) => ({ ...current, fileName }))} />
-                      <div className="pd-scope">
-                        <span>用在哪些产品</span>
-                        {[
-                          ['all', `这 ${waiting.length} 个产品用同一套`],
-                          ['category', '按产品分类'],
-                          ['pick', '手动挑选'],
-                        ].map(([mode, label]) => (
-                          <label key={mode} className={draft.mode === mode ? 'is-on' : ''}>
-                            <input type="radio" name={`scope-${shared.id}`} checked={draft.mode === mode} onChange={() => setDraft((current) => ({ ...current, mode }))} />
-                            {label}
-                          </label>
-                        ))}
-                      </div>
-                      {draft.mode === 'category' ? (
-                        <div className="pd-checks">
-                          {categoriesIn(waiting).map((item) => (
-                            <label key={item.key}>
-                              <input
-                                type="checkbox"
-                                checked={Boolean(draft.categories[item.key])}
-                                onChange={(event) => setDraft((current) => ({ ...current, categories: { ...current.categories, [item.key]: event.target.checked } }))}
-                              />
-                              {CATEGORY_LABEL[item.key]} · {item.count}
-                            </label>
-                          ))}
-                        </div>
-                      ) : null}
-                      {draft.mode === 'pick' ? (
-                        <div className="pd-pick">
-                          <input value={draft.query} placeholder="搜索产品名" onChange={(event) => setDraft((current) => ({ ...current, query: event.target.value }))} />
-                          <div className="pd-chosen">
-                            {chosen.length ? (
-                              chosen.map((id) => (
-                                <button type="button" key={id} className="pd-chip is-on" onClick={() => togglePicked(id)}>
-                                  {BY_ID[id].name}
-                                  <span>×</span>
-                                </button>
-                              ))
-                            ) : (
-                              <span className="pd-hint">还没选。先选分类，再点产品名。</span>
-                            )}
-                          </div>
-                          {pickQuery ? null : (
-                            <div className="pd-pick-tabs">
-                              {pickCategories.map((item) => (
-                                <button
-                                  key={item.key}
-                                  type="button"
-                                  className={pickCategory === item.key ? 'is-on' : ''}
-                                  onClick={() => setDraft((current) => ({ ...current, pickCategory: item.key }))}
-                                >
-                                  {CATEGORY_LABEL[item.key]} {item.count}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                          <div className="pd-chips">
-                            {pickPool.map((id) => (
-                              <button type="button" key={id} className={`pd-chip${draft.picked[id] ? ' is-on' : ''}`} onClick={() => togglePicked(id)}>
-                                {BY_ID[id].name}
-                              </button>
-                            ))}
-                          </div>
-                          {pickPool.length ? null : <span className="pd-hint">没有叫这个名字的产品</span>}
-                        </div>
-                      ) : null}
-                      {error && editing === shared.id ? <p className="pd-error">{error}</p> : null}
-                      <button type="button" className="pd-btn is-primary" disabled={!!busy || !chosen.length} onClick={() => submitShared(shared, waiting)}>
-                        补充到这 {chosen.length} 个产品
-                      </button>
-                    </div>
-                  ) : null}
-                </>
-              ) : null}
-            </article>
-          )
-        })}
-      </div>
 
       </>
       ) : null}
       </div>
+      {ignoreOpen && BY_ID[ignoreTargetId]
+        ? createPortal(
+            <div className="ignore-mask pd-ignore-mask" onClick={() => setIgnoreOpen(false)}>
+              <div className="ignore-dialog" role="dialog" aria-modal="true" aria-label="填写忽略原因" onClick={(event) => event.stopPropagation()}>
+                <h3>忽略「{BY_ID[ignoreTargetId].name}」</h3>
+                {PRODUCT_IGNORE_REASONS.map((reason) => (
+                  <label key={reason.id}>
+                    <input
+                      type="radio"
+                      name="pd-ignore-reason"
+                      checked={ignoreType === reason.id}
+                      onChange={() => {
+                        setIgnoreType(reason.id)
+                        setError('')
+                      }}
+                    />
+                    {reason.label}
+                  </label>
+                ))}
+                <p className="ignore-note-label">
+                  <span>{ignoreType === 'other' ? '补充说明' : '补充说明（选填，200 字内）'}</span>
+                  {ignoreType === 'other' ? <em>*</em> : null}
+                </p>
+                <textarea
+                  className={error ? 'is-error' : ''}
+                  maxLength={200}
+                  rows={3}
+                  placeholder={error || '可补充说明'}
+                  value={ignoreNote}
+                  onChange={(event) => {
+                    setIgnoreNote(event.target.value)
+                    if (event.target.value.trim()) setError('')
+                  }}
+                />
+                <div className="ignore-actions">
+                  <button type="button" onClick={() => setIgnoreOpen(false)}>
+                    取消
+                  </button>
+                  <button type="button" className="is-primary" onClick={() => confirmIgnore(BY_ID[ignoreTargetId])}>
+                    确认忽略
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </section>
   )
 }

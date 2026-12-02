@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "./Icons";
+import ProductAiWorkbenchModal from "./ProductAiWorkbenchModal";
+import { detailRichTextLength, publishProductRecord, startProductAssistOptimize, trackPdpEvent } from "../productStore";
 
 const TOOLBAR = [
   "↶",
@@ -39,9 +41,12 @@ const TOOLBAR = [
 export default function ProductEditPage({
   product,
   onProductChange,
-  onAiOptimize,
   onBack,
-  aiOptimizeButtonState = { disabled: false, label: "AI 优化详情" },
+  aiReadyContext = null,
+  autoOpenAiStamp = 0,
+  onPublished,
+  onReturnAiReady,
+  aiOptimizeButtonState = { disabled: false, label: "AI 详情优化/生成" },
 }) {
   const [extendedOpen, setExtendedOpen] = useState(true);
   const [paramOpen, setParamOpen] = useState(true);
@@ -49,22 +54,222 @@ export default function ProductEditPage({
   const [salesOpen, setSalesOpen] = useState(true);
   const [editorTab, setEditorTab] = useState("info");
   const [specEnabled, setSpecEnabled] = useState(false);
+  const [fullWidth, setFullWidth] = useState(false);
+
+  // 独立弹窗工作台与回填/发布状态
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [modalSource, setModalSource] = useState("product_edit_button");
+  const [appliedMeta, setAppliedMeta] = useState(null);
+  const [dirty, setDirty] = useState(false);
+  const [publishedBanner, setPublishedBanner] = useState(null);
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
+  const [thinOpen, setThinOpen] = useState(false);
+
+  const title = product?.title ?? "";
+  const sku = product?.sku ?? "";
+  const model = product?.model ?? "";
+  const weight = product?.weight ?? "";
+  const volume = product?.volume ?? "";
+  const delivery = product?.delivery ?? "";
+  const summary = product?.summary ?? "";
+  const contentHtml = product?.contentHtml ?? "";
+  const categoryName = product?.categoryName ?? "";
+  const publishTime = product?.publishTime || "2026-11-26 14:38:53";
+
+  // 从 AI Ready 跳转过来时，自动弹出独立工作台弹窗
+  useEffect(() => {
+    if (autoOpenAiStamp && aiReadyContext) {
+      setModalSource("ai_ready_optimize");
+      setAiModalOpen(true);
+      setPublishedBanner(null);
+    }
+  }, [autoOpenAiStamp, aiReadyContext]);
+
+  // 切换产品时重置未保存态
+  useEffect(() => {
+    setDirty(false);
+    setAppliedMeta(null);
+    setPublishedBanner(null);
+  }, [product?.bizId]);
+
+  function openAiModalFromButton() {
+    if (aiOptimizeButtonState.disabled) return;
+    setModalSource(aiReadyContext ? "ai_ready_optimize" : "product_edit_button");
+    setAiModalOpen(true);
+  }
 
   function update(key, value) {
+    setDirty(true);
+    setPublishedBanner(null);
     onProductChange({ ...product, [key]: value });
+  }
+
+  function handleApplyFromModal({ summary: nextSummary, contentHtml: nextHtml, traceId, source, strategy, wasModified }) {
+    setAppliedMeta({
+      traceId,
+      source,
+      strategy,
+      wasModified,
+      prevSummary: summary,
+      prevHtml: contentHtml,
+    });
+    setDirty(true);
+    setPublishedBanner(null);
+    onProductChange({
+      ...product,
+      summary: nextSummary,
+      contentHtml: nextHtml,
+    });
+    setAiModalOpen(false);
+  }
+
+  function handleUndoAiApply() {
+    if (!appliedMeta) return;
+    onProductChange({
+      ...product,
+      summary: appliedMeta.prevSummary,
+      contentHtml: appliedMeta.prevHtml,
+    });
+    setAppliedMeta(null);
+    setDirty(false);
+  }
+
+  function publishNow({ contentThin }) {
+    const saved = publishProductRecord(product, {
+      aiOptimized: Boolean(appliedMeta || product?.aiOptimized),
+      contentThin,
+    });
+    const fromAiReady = Boolean(aiReadyContext || appliedMeta?.source === "ai_ready_optimize");
+
+    if (appliedMeta) {
+      trackPdpEvent("pdp_ai_user_publish", {
+        optimize_trace_id: appliedMeta.traceId,
+        source: appliedMeta.source,
+        product_id: saved.id,
+        strategy: appliedMeta.strategy,
+        adopt_type: appliedMeta.wasModified ? "edited_adopt" : "full_adopt",
+        ai_ready_synced: fromAiReady,
+      });
+    }
+
+    onProductChange({
+      ...product,
+      bizId: saved.id,
+      publishTime: saved.publishTime,
+      aiOptimized: saved.aiOptimized,
+    });
+    setDirty(false);
+    setPublishedBanner({
+      fromAiReady,
+      productName: saved.name,
+      publishTime: saved.publishTime,
+    });
+    onPublished?.({
+      productId: saved.id,
+      productName: saved.name,
+      fromAiReady,
+      aiReadyContext,
+    });
+  }
+
+  function handlePublish() {
+    if (detailRichTextLength(product?.contentHtml) <= 300) {
+      setThinOpen(true);
+      return;
+    }
+    publishNow({ contentThin: false });
+  }
+
+  function forcePublishShort() {
+    setThinOpen(false);
+    publishNow({ contentThin: true });
+  }
+
+  function optimizeFromPublish() {
+    setThinOpen(false);
+    setDirty(false);
+    startProductAssistOptimize(product);
+    onBack?.();
+  }
+
+  function handleAttemptBack() {
+    if (dirty) {
+      setLeaveConfirmOpen(true);
+      return;
+    }
+    onBack?.();
   }
 
   return (
     <>
       <header className="page-header">
-        <button className="back" type="button" onClick={onBack}>
+        <button className="back" type="button" onClick={handleAttemptBack}>
           <Icon name="back" size={14} />
           <span className="back-text">返回</span>
         </button>
-        <h1>编辑产品</h1>
+        <h1>{product?.bizId ? "编辑产品" : "新增产品"}</h1>
+        {aiReadyContext && (
+          <span className="edit-aiready-pill">
+            来自 AI Ready · 产品详情页信息不足（行业锁定：{aiReadyContext.industry}）
+          </span>
+        )}
+        {dirty && (
+          <span className="edit-unsaved-pill">有未发布更改（无草稿态，请核对后点击「发布」）</span>
+        )}
       </header>
 
-      <div className="page-body">
+      {/* 回填后待发布引导横幅 */}
+      {appliedMeta && dirty && (
+        <div className="edit-ai-applied-bar">
+          <div>
+            <strong>AI 优化内容已回填至「摘要描述」与「产品描述」</strong>
+            <span>（尚未对外发布，请核对无误后点击底部「发布」按钮正式上线）</span>
+          </div>
+          <div className="edit-ai-applied-actions">
+            <button type="button" className="btn" onClick={handleUndoAiApply}>
+              撤销本次 AI 回填
+            </button>
+            <button type="button" className="btn" onClick={openAiModalFromButton}>
+              重新打开 AI 工作台
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handlePublish}>
+              立即发布上线
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 发布成功横幅（AI Ready 来源给出返回继续处理下一个的快捷引导） */}
+      {publishedBanner && (
+        <div className="edit-published-bar">
+          <div>
+            <strong>「{publishedBanner.productName}」已发布上线</strong>
+            <span>
+              （发布时间 {publishedBanner.publishTime}
+              {publishedBanner.fromAiReady
+                ? " · AI Ready 中该产品状态已同步更新为「已通过 · AI优化」，本期不复检"
+                : ""}
+              ）
+            </span>
+          </div>
+          <div className="edit-ai-applied-actions">
+            {publishedBanner.fromAiReady && onReturnAiReady && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => onReturnAiReady(product?.bizId)}
+              >
+                返回 AI Ready 继续优化下一个
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => onBack?.()}>
+              返回产品列表
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className={`page-body${fullWidth ? " is-fullwidth" : ""}`}>
         <nav className="icon-rail" aria-label="侧栏导航">
           {[
             ["setting", "设置", true],
@@ -95,7 +300,7 @@ export default function ProductEditPage({
             <span className="settings-label">发布时间</span>
             <div className="input-with-prefix">
               <Icon name="calendar" size={14} color="rgba(0,0,0,0.45)" />
-              <input defaultValue="2026-07-22 14:38:53" readOnly />
+              <input defaultValue={publishTime} readOnly key={publishTime} />
             </div>
           </div>
 
@@ -161,12 +366,16 @@ export default function ProductEditPage({
                 <label className="form-label required">产品分类</label>
                 <div className="category-field">
                   <div className="tag-box">
-                    <span className="tag blue">
-                      {product.categoryName}
-                      <button className="x" type="button">
-                        ×
-                      </button>
-                    </span>
+                    {categoryName ? (
+                      <span className="tag blue">
+                        {categoryName}
+                        <button className="x" type="button" onClick={() => update("categoryName", "")}>
+                          ×
+                        </button>
+                      </span>
+                    ) : (
+                      <span style={{ color: "rgba(0,0,0,0.25)" }}>请选择分类</span>
+                    )}
                   </div>
                   <button className="link-btn" type="button">
                     新增分类
@@ -190,7 +399,8 @@ export default function ProductEditPage({
               <label className="form-label required">产品名称</label>
               <input
                 className="input"
-                value={product.title}
+                placeholder="请输入产品名称"
+                value={title}
                 onChange={(e) => update("title", e.target.value)}
               />
             </div>
@@ -215,7 +425,7 @@ export default function ProductEditPage({
               <input
                 className="input"
                 placeholder="请输入编号"
-                value={product.sku}
+                value={sku}
                 onChange={(e) => update("sku", e.target.value)}
                 style={{ maxWidth: 480 }}
               />
@@ -242,7 +452,7 @@ export default function ProductEditPage({
                   <label className="form-label">产品型号</label>
                   <input
                     className="input"
-                    value={product.model}
+                    value={model}
                     onChange={(e) => update("model", e.target.value)}
                   />
                 </div>
@@ -252,7 +462,7 @@ export default function ProductEditPage({
                   <div className="input-affix" style={{ maxWidth: 480 }}>
                     <input
                       className="input"
-                      value={product.weight}
+                      value={weight}
                       onChange={(e) => update("weight", e.target.value)}
                     />
                     <span className="affix">
@@ -266,7 +476,7 @@ export default function ProductEditPage({
                   <div className="input-affix" style={{ maxWidth: 480 }}>
                     <input
                       className="input"
-                      value={product.volume}
+                      value={volume}
                       onChange={(e) => update("volume", e.target.value)}
                     />
                     <span className="affix">
@@ -279,7 +489,7 @@ export default function ProductEditPage({
                   <label className="form-label">交货期</label>
                   <input
                     className="input"
-                    value={product.delivery}
+                    value={delivery}
                     onChange={(e) => update("delivery", e.target.value)}
                     style={{ maxWidth: 480 }}
                   />
@@ -297,27 +507,27 @@ export default function ProductEditPage({
 
                 <div className="form-item">
                   <div className="btn-link-row">
-                    <button className="link-btn" type="button">
-                      <Icon name="old-editor" size={14} /> 返回旧版编辑器
-                    </button>
+                    <div className="editor-tools-left">
+                      <span className="desc-label">产品描述</span>
+                      <button className="link-btn" type="button">
+                        <Icon name="old-editor" size={14} /> 返回旧版编辑器
+                      </button>
+                    </div>
                     <div className="editor-tools-right">
-                      {typeof onAiOptimize === "function" ? (
                       <button
-                        className={`ai-optimize-btn${aiOptimizeButtonState.disabled ? " is-busy" : ""}`}
+                        className={`ai-optimize-btn is-prominent${aiOptimizeButtonState.disabled ? " is-busy" : ""}`}
                         type="button"
-                        onClick={onAiOptimize}
+                        onClick={openAiModalFromButton}
                         disabled={aiOptimizeButtonState.disabled}
-                        title={
-                          aiOptimizeButtonState.hint ||
-                          "一键唤起运营助手，优化当前产品详情"
-                        }
+                        title="打开独立 AI 产品详情工作台（弹窗预览与修改，不自动发布）"
                       >
-                        <span className="spark">✨</span>
+                        <svg className="spark" width="14" height="14" viewBox="0 0 16 16" aria-hidden>
+                          <path fill="currentColor" d="M8 0.8 9.15 5.2h4.55L10.1 7.9l1.2 4.5L8 10.4 4.7 12.4l1.2-4.5L2.3 5.2h4.55z" />
+                        </svg>
                         {aiOptimizeButtonState.label}
                       </button>
-                      ) : null}
-                      <button type="button">
-                        <Icon name="expand" size={14} /> 切换全宽模式
+                      <button type="button" onClick={() => setFullWidth((value) => !value)}>
+                        <Icon name="expand" size={14} /> {fullWidth ? "退出全宽模式" : "切换全宽模式"}
                       </button>
                       <button type="button">
                         <Icon name="phone" size={14} /> 手机预览
@@ -351,43 +561,22 @@ export default function ProductEditPage({
                           <button className="tool-btn" type="button" key={`${item}-${idx}`}>
                             {item}
                           </button>
-                        )
+                        ),
                       )}
                     </div>
                     <div className="rich-body">
-                      <p>
-                        中科重联 PS2004
-                        动力换挡拖拉机，147.5kW高效动力输出，专为水田耕作与多场景作业打造。整机兼顾高效作业、稳定操控与耐用性，满足专业农业用户的连续作业需求。
-                      </p>
-                      <h3 style={{ borderLeft: "3px solid #3B9FD0", paddingLeft: 8 }}>
-                        产品规格参数列表
-                      </h3>
-                      <table className="spec-table">
-                        <thead>
-                          <tr>
-                            <th>参数名称</th>
-                            <th>单位</th>
-                            <th>参数值</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <td>额定功率</td>
-                            <td>kW</td>
-                            <td>147.5</td>
-                          </tr>
-                          <tr>
-                            <td>驱动型式</td>
-                            <td>—</td>
-                            <td>四轮驱动</td>
-                          </tr>
-                          <tr>
-                            <td>适用场景</td>
-                            <td>—</td>
-                            <td>水田 / 旱地耕作</td>
-                          </tr>
-                        </tbody>
-                      </table>
+                      {contentHtml ? (
+                        <div
+                          className="rich-html-output"
+                          dangerouslySetInnerHTML={{ __html: contentHtml }}
+                        />
+                      ) : (
+                        <div className="rich-empty-guide">
+                          <p>
+                            当前产品详情正文为空。点击右上角「<strong>AI 详情优化/生成</strong>」打开独立工作台，可在弹窗内补充资料、选择策略并审校成稿后再安全回填。
+                          </p>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -400,7 +589,13 @@ export default function ProductEditPage({
 
                 <div className="form-item">
                   <label className="form-label">摘要描述</label>
-                  <div className="summary-box">{product.summary}</div>
+                  <textarea
+                    className="summary-textarea"
+                    rows={3}
+                    placeholder="用于搜索引擎与 AI 搜索摘要展示（AI 详情优化工作台将同步优化并回填此字段）"
+                    value={summary}
+                    onChange={(e) => update("summary", e.target.value)}
+                  />
                   <button className="link-btn" type="button" style={{ marginTop: 8 }}>
                     从富文本获取
                   </button>
@@ -606,16 +801,76 @@ export default function ProductEditPage({
       </div>
 
       <footer className="page-footer">
-        <button className="btn" type="button">
+        <button className="btn" type="button" onClick={handleAttemptBack}>
           取消
         </button>
-        <button className="btn btn-primary" type="button">
+        <button className="btn btn-primary" type="button" onClick={handlePublish}>
           发布
         </button>
         <button className="btn btn-ghost-primary" type="button">
           预览
         </button>
       </footer>
+
+      {/* 独立 AI 产品详情工作台弹窗 */}
+      <ProductAiWorkbenchModal
+        open={aiModalOpen}
+        product={product}
+        source={modalSource}
+        aiReadyContext={aiReadyContext}
+        onClose={() => setAiModalOpen(false)}
+        onApply={handleApplyFromModal}
+      />
+
+      {thinOpen && (
+        <div className="pdp-submask" onClick={() => setThinOpen(false)}>
+          <div className="pdp-subdialog is-wide" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+            <h3>字数过少</h3>
+            <p>
+              当前详情正文共 {detailRichTextLength(contentHtml)} 字，不超过 300 字，对 SEO 有影响，建议优化后再发布。
+            </p>
+            <div className="pdp-subdialog-actions">
+              <button type="button" className="pdp-btn" onClick={() => setThinOpen(false)}>
+                取消
+              </button>
+              <button type="button" className="pdp-btn" onClick={forcePublishShort}>
+                不优化，仍要发布
+              </button>
+              <button type="button" className="pdp-btn is-primary" onClick={optimizeFromPublish}>
+                去 AI 一键优化
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 无草稿态未发布离开防呆弹窗 */}
+      {leaveConfirmOpen && (
+        <div className="pdp-submask" onClick={() => setLeaveConfirmOpen(false)}>
+          <div className="pdp-subdialog" onClick={(e) => e.stopPropagation()}>
+            <h3>当前修改尚未发布，确认离开吗？</h3>
+            <p>
+              产品详情后台当前无草稿箱状态。离开编辑页后，刚刚回填或修改的摘要与正文将全部清空（且不会同步更新 AI Ready 状态）。
+            </p>
+            <div className="pdp-subdialog-actions">
+              <button type="button" className="pdp-btn" onClick={() => setLeaveConfirmOpen(false)}>
+                留在编辑页
+              </button>
+              <button
+                type="button"
+                className="pdp-btn is-danger-outline"
+                onClick={() => {
+                  setLeaveConfirmOpen(false);
+                  setDirty(false);
+                  onBack?.();
+                }}
+              >
+                放弃修改并离开
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

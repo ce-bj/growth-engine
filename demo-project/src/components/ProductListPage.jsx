@@ -1,212 +1,445 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  getProducts,
+  subscribeProducts,
+  toEditorProduct,
+  updateProductList,
+} from "../productStore";
 
-const MOCK_PRODUCTS = [
-  { id: "1529185917308903424", name: "PS2004 动力换挡拖拉机 147.5kW", category: "农业机械", status: "已发布", descLen: 42,  updateTime: "2026-07-20", views: 128 },
-  { id: "1529185917308903425", name: "截止阀 DN50 不锈钢法兰式",       category: "阀门管件", status: "已发布", descLen: 318, updateTime: "2026-07-19", views: 254 },
-  { id: "1529185917308903426", name: "球阀 Q41F-16 碳钢全通径",        category: "阀门管件", status: "已发布", descLen: 0,   updateTime: "2026-07-18", views: 76  },
-  { id: "1529185917308903427", name: "蝶阀 D71X-10 对夹式衬胶",        category: "阀门管件", status: "草稿",   descLen: 55,  updateTime: "2026-07-17", views: 0   },
-  { id: "1529185917308903428", name: "减压阀 Y43H-16C 可调式",         category: "控制阀",   status: "已发布", descLen: 0,   updateTime: "2026-07-16", views: 89  },
-  { id: "1529185917308903429", name: "电动调节阀 ZAZP DN80",           category: "控制阀",   status: "已发布", descLen: 127, updateTime: "2026-07-15", views: 203 },
-  { id: "1529185917308903430", name: "过滤器 Y型 DN100 铸铁",          category: "管道附件", status: "已发布", descLen: 0,   updateTime: "2026-07-14", views: 61  },
-  { id: "1529185917308903431", name: "安全阀 A28H-16 弹簧全启式",      category: "安全阀",   status: "草稿",   descLen: 88,  updateTime: "2026-07-13", views: 0   },
-  { id: "1529185917308903432", name: "闸阀 Z41H-16 明杆楔式",          category: "阀门管件", status: "已发布", descLen: 290, updateTime: "2026-07-12", views: 175 },
-  { id: "1529185917308903433", name: "止回阀 H44H-16 升降式",          category: "阀门管件", status: "已发布", descLen: 22,  updateTime: "2026-07-11", views: 44  },
-];
+const CATEGORIES = ["紧固件", "产品中心", "工程案例", "电子图册"];
 
-const CATEGORIES = ["全部分类", "阀门管件", "控制阀", "安全阀", "管道附件", "农业机械"];
-const BAD_THRESHOLD = 100;
+function ProductMarks({ row }) {
+  if (row.optimizing) {
+    return (
+      <span className="pl-run-badge">
+        <i className="pl-spin" aria-hidden />
+        AI优化中
+      </span>
+    );
+  }
+  if (row.contentThin) return <span className="pl-thin-badge">内容过少</span>;
+  if (row.aiOptimized) return <span className="pl-ai-badge">AI优化</span>;
+  if (!row.contentHtml) return <span className="pl-empty-badge">正文为空</span>;
+  return null;
+}
 
-function qualityTag(len) {
-  if (len === 0)         return { label: "描述为空", color: "#ff4d4f", bg: "#fff1f0" };
-  if (len < BAD_THRESHOLD) return { label: `仅 ${len} 字`, color: "#fa8c16", bg: "#fff7e6" };
-  return { label: "内容完善", color: "#52c41a", bg: "#f6ffed" };
+function Thumb({ kind }) {
+  if (kind === "bolt" || kind === "nut") {
+    return (
+      <span
+        className="pl-thumb"
+        style={{
+          background: kind === "bolt" ? "#eff6ff" : "#f1f5f9",
+          color: kind === "bolt" ? "#2563eb" : "#475569",
+          border: "1px solid #dbeafe",
+        }}
+        aria-hidden
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+          {kind === "bolt" ? (
+            <>
+              <polygon points="7,4 17,4 20,9 17,14 7,14 4,9" />
+              <path d="M10 14v6h4v-6" />
+            </>
+          ) : (
+            <>
+              <polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" />
+              <circle cx="12" cy="12" r="3" />
+            </>
+          )}
+        </svg>
+      </span>
+    );
+  }
+  if (kind === "phone") {
+    return (
+      <span className="pl-thumb pl-thumb-phone" aria-hidden>
+        <svg width="16" height="22" viewBox="0 0 16 22" fill="none">
+          <rect x="1" y="1" width="14" height="20" rx="2" stroke="#fff" strokeWidth="1.4" />
+          <path d="M6 18h4" stroke="#fff" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === "dark") return <span className="pl-thumb pl-thumb-dark" aria-hidden />;
+  if (kind === "photo") return <span className="pl-thumb pl-thumb-photo" aria-hidden />;
+  return (
+    <span className="pl-thumb" aria-hidden>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M3 15l5-4 4 3 3-2 6 5" />
+        <circle cx="9" cy="10" r="1.2" fill="currentColor" stroke="none" />
+      </svg>
+    </span>
+  );
+}
+
+function EyeIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden>
+      <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z" />
+      <circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function ListIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+      <rect x="1" y="2" width="14" height="2.2" rx="0.4" />
+      <rect x="1" y="6.9" width="14" height="2.2" rx="0.4" />
+      <rect x="1" y="11.8" width="14" height="2.2" rx="0.4" />
+    </svg>
+  );
+}
+
+function GridIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+      <rect x="1" y="1" width="6" height="6" rx="0.6" />
+      <rect x="9" y="1" width="6" height="6" rx="0.6" />
+      <rect x="1" y="9" width="6" height="6" rx="0.6" />
+      <rect x="9" y="9" width="6" height="6" rx="0.6" />
+    </svg>
+  );
+}
+
+function Caret() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden>
+      <path d="M2.2 4.2 6 8l3.8-3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 export default function ProductListPage({ onEditProduct }) {
-  const [selectedCategory, setSelectedCategory] = useState("全部分类");
-  const [filterBad, setFilterBad]               = useState(false);
-  const [keyword, setKeyword]                   = useState("");
-  const [selected, setSelected]                 = useState([]);
+  const [rows, setRows] = useState(() => getProducts());
+  const [category, setCategory] = useState("");
+  const [keyword, setKeyword] = useState("");
+  const [visibility, setVisibility] = useState("all");
+  const [bin, setBin] = useState("list");
+  const [view, setView] = useState("list");
+  const [sortDir, setSortDir] = useState(null);
+  const [selected, setSelected] = useState([]);
+  const [menu, setMenu] = useState(null);
+  const [toast, setToast] = useState("");
 
-  const filtered = MOCK_PRODUCTS.filter((p) => {
-    if (selectedCategory !== "全部分类" && p.category !== selectedCategory) return false;
-    if (filterBad && p.descLen >= BAD_THRESHOLD) return false;
-    if (keyword && !p.name.includes(keyword)) return false;
-    return true;
-  });
+  useEffect(() => subscribeProducts(setRows), []);
 
-  const allChecked = filtered.length > 0 && filtered.every((p) => selected.includes(p.id));
+  useEffect(() => {
+    const close = () => setMenu(null);
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = window.setTimeout(() => setToast(""), 1800);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const filtered = useMemo(() => {
+    const text = keyword.trim();
+    const list = rows.filter((row) => {
+      if (row.bin !== bin) return false;
+      if (category && !row.category.startsWith(category)) return false;
+      if (visibility === "on" && !row.visible) return false;
+      if (visibility === "off" && row.visible) return false;
+      if (text && !row.name.includes(text) && !row.code.includes(text)) return false;
+      return true;
+    });
+    if (!sortDir) return list;
+    return [...list].sort((a, b) => (
+      sortDir === "asc"
+        ? a.publishedAt.localeCompare(b.publishedAt)
+        : b.publishedAt.localeCompare(a.publishedAt)
+    ));
+  }, [rows, category, keyword, visibility, bin, sortDir]);
+
+  const allChecked = filtered.length > 0 && filtered.every((row) => selected.includes(row.id));
 
   function toggleAll() {
-    if (allChecked) setSelected([]);
-    else setSelected(filtered.map((p) => p.id));
+    setSelected(allChecked ? [] : filtered.map((row) => row.id));
   }
 
   function toggleOne(id) {
-    setSelected((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+    setSelected((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   }
 
-  const badCount = MOCK_PRODUCTS.filter((p) => p.descLen < BAD_THRESHOLD).length;
+  function openEditor(row) {
+    onEditProduct?.(toEditorProduct(row));
+  }
+
+  function createProduct() {
+    setMenu(null);
+    onEditProduct?.(toEditorProduct(null));
+  }
+
+  function moveSelected(nextBin) {
+    if (!selected.length) {
+      setToast("请先选择产品");
+      setMenu(null);
+      return;
+    }
+    updateProductList((prev) => prev.map((row) => (selected.includes(row.id) ? { ...row, bin: nextBin } : row)));
+    setSelected([]);
+    setMenu(null);
+    setToast(nextBin === "recycle" ? "已移入回收站" : "已恢复到产品列表");
+  }
+
+  function moveOne(id, nextBin) {
+    updateProductList((prev) => prev.map((row) => (row.id === id ? { ...row, bin: nextBin } : row)));
+    setMenu(null);
+    setToast(nextBin === "recycle" ? "已移入回收站" : "已恢复到产品列表");
+  }
+
+  function copyOne(row) {
+    const copy = {
+      ...row,
+      id: `${row.id}-copy-${Date.now()}`,
+      name: `${row.name} 副本`,
+      aiOptimized: false,
+    };
+    updateProductList((prev) => {
+      const index = prev.findIndex((item) => item.id === row.id);
+      const next = [...prev];
+      next.splice(index + 1, 0, copy);
+      return next;
+    });
+    setMenu(null);
+    setToast("已复制产品");
+  }
+
+  function toggleVisible(id) {
+    updateProductList((prev) => prev.map((row) => (row.id === id ? { ...row, visible: !row.visible } : row)));
+  }
+
+  function toggleSort() {
+    setSortDir((dir) => (dir === "desc" ? "asc" : "desc"));
+  }
+
+  const binLabel = bin === "recycle" ? "回收站暂无产品" : "暂无符合条件的产品";
 
   return (
-    <div style={css.page}>
-      {/* 页头 */}
-      <div style={css.header}>
-        <div>
-          <span style={css.title}>产品管理</span>
-          <span style={css.subtitle}>共 {MOCK_PRODUCTS.length} 个产品，其中 <span style={{ color: "#fa8c16", fontWeight: 600 }}>{badCount}</span> 个详情内容不完善</span>
-        </div>
-        <div style={{ display: "flex", gap: 10 }}>
-          <button style={css.btnDefault} onClick={() => { setFilterBad(false); setKeyword(""); setSelectedCategory("全部分类"); }}>
-            重置筛选
-          </button>
-          <button
-            style={{ ...css.btnPrimary, opacity: selected.length === 0 ? 0.5 : 1 }}
-            disabled={selected.length === 0}
-            onClick={() => alert(`已选 ${selected.length} 个产品，AI批量优化（原型演示）`)}
+    <div className="sms-panel pl-panel">
+      <div className="pl-head">
+        <h1 className="sms-title">产品列表</h1>
+        <div className="pl-head-tools">
+          <select
+            className={`pl-select${category ? " has-value" : ""}`}
+            aria-label="所属分类"
+            value={category}
+            onChange={(event) => setCategory(event.target.value)}
           >
-            🤖 AI 批量优化 {selected.length > 0 ? `(${selected.length})` : ""}
-          </button>
-          <button style={css.btnPrimary} onClick={() => onEditProduct(MOCK_PRODUCTS[0])}>
-            + 新建产品
-          </button>
+            <option value="">所属分类</option>
+            {CATEGORIES.map((item) => (
+              <option key={item} value={item}>{item}</option>
+            ))}
+          </select>
+          <label className="sms-search pl-search">
+            <input
+              value={keyword}
+              placeholder="请输入名称或编码"
+              onChange={(event) => setKeyword(event.target.value)}
+            />
+            <button type="button" aria-label="搜索">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="11" cy="11" r="6" />
+                <path d="M16 16l5 5" />
+              </svg>
+            </button>
+          </label>
+          <div className="sms-split" onMouseDown={(event) => event.stopPropagation()}>
+            <button
+              type="button"
+              className="sms-filter"
+              aria-label="筛选"
+              onClick={() => setMenu(menu === "filter" ? null : "filter")}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                <path d="M3 5h18l-7 8v6l-4-2v-4z" />
+              </svg>
+            </button>
+            {menu === "filter" && (
+              <div className="pl-menu" style={{ left: 0, right: "auto" }}>
+                {[
+                  ["all", "全部状态"],
+                  ["on", "显示中"],
+                  ["off", "已隐藏"],
+                ].map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => {
+                      setVisibility(value);
+                      setMenu(null);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="pl-views" role="group" aria-label="视图切换">
+            <button type="button" className={view === "list" ? "is-on" : ""} aria-label="列表" onClick={() => setView("list")}>
+              <ListIcon />
+            </button>
+            <button type="button" className={view === "grid" ? "is-on" : ""} aria-label="宫格" onClick={() => setView("grid")}>
+              <GridIcon />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* 筛选栏 */}
-      <div style={css.toolbar}>
-        <input
-          style={css.searchInput}
-          placeholder="搜索产品名称…"
-          value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-        />
-        <select style={css.select} value={selectedCategory} onChange={(e) => setSelectedCategory(e.target.value)}>
-          {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-        </select>
-        <label style={css.checkLabel}>
-          <input type="checkbox" checked={filterBad} onChange={(e) => setFilterBad(e.target.checked)} />
-          <span style={{ color: "#fa8c16" }}>仅看内容不完善</span>
-        </label>
-        {selected.length > 0 && (
-          <span style={{ marginLeft: "auto", color: "#3B9FD0", fontSize: 13 }}>
-            已选 {selected.length} 项
-          </span>
-        )}
+      <div className="pl-actions">
+        <div className="sms-split" onMouseDown={(event) => event.stopPropagation()}>
+          <button type="button" className="sms-btn-add" onClick={createProduct}>新增产品</button>
+          <button
+            type="button"
+            className="sms-btn-caret"
+            aria-label="更多新增方式"
+            onClick={() => setMenu(menu === "add" ? null : "add")}
+          >
+            <Caret />
+          </button>
+          {menu === "add" && (
+            <div className="pl-menu">
+              <button type="button" onClick={createProduct}>新增产品</button>
+              <button type="button" onClick={() => { setMenu(null); setToast("批量导入（原型演示）"); }}>批量导入</button>
+            </div>
+          )}
+        </div>
+        <button type="button" className={`sms-btn${bin === "recycle" ? " is-on" : ""}`} onClick={() => setBin(bin === "recycle" ? "list" : "recycle")}>回收站</button>
+        <button type="button" className="sms-btn" onClick={toggleSort}>排序</button>
+        <div className="sms-split" onMouseDown={(event) => event.stopPropagation()}>
+          <button type="button" className="sms-btn" onClick={() => setMenu(menu === "ops" ? null : "ops")}>
+            更多操作
+            <Caret />
+          </button>
+          {menu === "ops" && (
+            <div className="pl-menu">
+              <button type="button" onClick={() => moveSelected("recycle")}>移入回收站</button>
+              <button type="button" onClick={() => moveSelected("list")}>恢复到列表</button>
+              <button type="button" onClick={() => { setMenu(null); setToast(selected.length ? `已导出 ${selected.length} 个产品` : "请先选择产品"); }}>导出</button>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* 表格 */}
-      <div className="sms-scroll" style={css.tableWrap}>
-        <table style={css.table}>
-          <thead>
-            <tr style={css.thead}>
-              <th style={{ ...css.th, width: 40 }}>
-                <input type="checkbox" checked={allChecked} onChange={toggleAll} />
-              </th>
-              <th style={css.th}>产品名称</th>
-              <th style={css.th}>分类</th>
-              <th style={css.th}>内容质量</th>
-              <th style={css.th}>状态</th>
-              <th style={css.th}>更新时间</th>
-              <th style={css.th}>浏览量</th>
-              <th style={css.th}>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((p, i) => {
-              const tag = qualityTag(p.descLen);
-              const isBad = p.descLen < BAD_THRESHOLD;
-              return (
-                <tr key={p.id} style={{ ...css.tr, background: i % 2 === 0 ? "#fff" : "#fafafa" }}>
-                  <td style={css.td}>
-                    <input type="checkbox" checked={selected.includes(p.id)} onChange={() => toggleOne(p.id)} />
+      {rows.some((row) => row.optimizing) && (
+        <div className="pl-run-note" role="status">
+          <i className="pl-spin" aria-hidden />
+          <span>
+            {rows.filter((row) => row.optimizing).length === 1
+              ? `「${rows.find((row) => row.optimizing).name}」已交给 AI 运营助手优化，完成后自动发布。你可以先离开，去处理别的产品。`
+              : `${rows.filter((row) => row.optimizing).length} 个产品已交给 AI 运营助手优化，完成后自动发布。你可以先离开，去处理别的产品。`}
+          </span>
+        </div>
+      )}
+
+      {view === "grid" ? (
+        <div className="pl-grid">
+          {filtered.length === 0 && <div className="pl-empty">{binLabel}</div>}
+          {filtered.map((row) => (
+            <article key={row.id} className="pl-card">
+              <Thumb kind={row.thumb} />
+              <div className="pl-card-name" title={row.name}>{row.name}</div>
+              <ProductMarks row={row} />
+              <div className="pl-card-meta">{row.category || "未分类"} · {row.views}</div>
+              <button type="button" className="pl-link" onClick={() => openEditor(row)}>编辑</button>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="sms-table-wrap">
+          <table className="sms-table pl-table">
+            <thead>
+              <tr>
+                <th style={{ width: 46 }}>
+                  <input type="checkbox" aria-label="全选" checked={allChecked} onChange={toggleAll} />
+                </th>
+                <th style={{ width: 72 }}>缩略图</th>
+                <th>产品名称</th>
+                <th style={{ width: 180 }}>分类</th>
+                <th style={{ width: 140 }}>
+                  <button type="button" className="pl-sort" onClick={toggleSort}>
+                    发布时间
+                    <svg width="10" height="14" viewBox="0 0 10 14" aria-hidden>
+                      <path d="M5 1 8.2 5H1.8z" fill={sortDir === "asc" ? "#3989ff" : "currentColor"} />
+                      <path d="M5 13 1.8 9h6.4z" fill={sortDir === "desc" ? "#3989ff" : "currentColor"} />
+                    </svg>
+                  </button>
+                </th>
+                <th style={{ width: 90 }}>浏览量</th>
+                <th style={{ width: 72 }}>状态</th>
+                <th style={{ width: 140 }}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.length === 0 && (
+                <tr>
+                  <td className="pl-empty" colSpan={8}>{binLabel}</td>
+                </tr>
+              )}
+              {filtered.map((row) => (
+                <tr key={row.id}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`选择${row.name}`}
+                      checked={selected.includes(row.id)}
+                      onChange={() => toggleOne(row.id)}
+                    />
                   </td>
-                  <td style={css.td}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      {isBad && <span style={css.badDot} title="内容不完善" />}
-                      <span style={{ fontWeight: 500, color: "#262626" }}>{p.name}</span>
+                  <td><Thumb kind={row.thumb} /></td>
+                  <td>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                      <span className="pl-name" title={row.name}>{row.name}</span>
+                      <ProductMarks row={row} />
                     </div>
-                    <div style={{ fontSize: 11, color: "#8c8c8c", marginTop: 2 }}>{p.id}</div>
                   </td>
-                  <td style={css.td}><span style={css.categoryTag}>{p.category}</span></td>
-                  <td style={css.td}>
-                    <span style={{ ...css.qualityTag, color: tag.color, background: tag.bg }}>{tag.label}</span>
+                  <td><span className="pl-name" title={row.category}>{row.category}</span></td>
+                  <td>{row.publishedAt}</td>
+                  <td>{row.views}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className={`pl-eye${row.visible ? "" : " is-off"}`}
+                      aria-label={row.visible ? "显示中" : "已隐藏"}
+                      onClick={() => toggleVisible(row.id)}
+                    >
+                      <EyeIcon />
+                    </button>
                   </td>
-                  <td style={css.td}>
-                    <span style={{ ...css.statusTag, color: p.status === "已发布" ? "#52c41a" : "#8c8c8c", background: p.status === "已发布" ? "#f6ffed" : "#f5f5f5" }}>
-                      {p.status}
-                    </span>
-                  </td>
-                  <td style={css.td}>{p.updateTime}</td>
-                  <td style={css.td}>{p.views}</td>
-                  <td style={css.td}>
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <button style={css.linkBtn} onClick={() => onEditProduct(p)}>编辑</button>
-                      {isBad && (
-                        <button style={{ ...css.linkBtn, color: "#3B9FD0", fontWeight: 600 }} onClick={() => onEditProduct(p)}>
-                          AI 优化
-                        </button>
+                  <td>
+                    <div className="pl-op" onMouseDown={(event) => event.stopPropagation()}>
+                      <button type="button" className="pl-link" onClick={() => openEditor(row)}>编辑</button>
+                      <button
+                        type="button"
+                        className="pl-link"
+                        onClick={() => setMenu(menu === row.id ? null : row.id)}
+                      >
+                        更多
+                        <Caret />
+                      </button>
+                      {menu === row.id && (
+                        <div className="pl-menu">
+                          <button type="button" onClick={() => { setMenu(null); setToast("预览（原型演示）"); }}>浏览</button>
+                          <button type="button" onClick={() => copyOne(row)}>复制</button>
+                          {row.bin !== "recycle" && <button type="button" onClick={() => moveOne(row.id, "recycle")}>移入回收站</button>}
+                          {row.bin !== "list" && <button type="button" onClick={() => moveOne(row.id, "list")}>恢复到列表</button>}
+                        </div>
                       )}
                     </div>
                   </td>
                 </tr>
-              );
-            })}
-            {filtered.length === 0 && (
-              <tr>
-                <td colSpan={8} style={{ textAlign: "center", padding: "40px 0", color: "#8c8c8c" }}>暂无符合条件的产品</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {toast ? <div className="pl-toast" role="status">{toast}</div> : null}
     </div>
   );
 }
-
-const css = {
-  page: {
-    flex: 1, display: "flex", flexDirection: "column", background: "#F5F7FA",
-    minHeight: 0, overflow: "hidden",
-  },
-  header: {
-    display: "flex", alignItems: "center", justifyContent: "space-between",
-    padding: "16px 24px 12px", background: "#fff",
-    borderBottom: "1px solid #f0f0f0", flexShrink: 0,
-  },
-  title: { fontSize: 18, fontWeight: 700, color: "#262626", marginRight: 12 },
-  subtitle: { fontSize: 13, color: "#8c8c8c" },
-  btnDefault: {
-    height: 34, padding: "0 16px", border: "1px solid #d9d9d9", borderRadius: 4,
-    background: "#fff", color: "#595959", fontSize: 14, cursor: "pointer",
-  },
-  btnPrimary: {
-    height: 34, padding: "0 16px", border: "none", borderRadius: 4,
-    background: "#3B9FD0", color: "#fff", fontSize: 14, cursor: "pointer",
-  },
-  toolbar: {
-    display: "flex", alignItems: "center", gap: 12,
-    padding: "10px 24px", background: "#fff",
-    borderBottom: "1px solid #f0f0f0", flexShrink: 0,
-  },
-  searchInput: {
-    height: 32, border: "1px solid #d9d9d9", borderRadius: 4,
-    padding: "0 12px", fontSize: 14, outline: "none", width: 220,
-  },
-  select: {
-    height: 32, border: "1px solid #d9d9d9", borderRadius: 4,
-    padding: "0 8px", fontSize: 14, outline: "none", background: "#fff",
-  },
-  checkLabel: { display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" },
-  tableWrap: { flex: 1, overflow: "auto", padding: "16px 24px" },
-  table: { width: "100%", borderCollapse: "collapse", background: "#fff", borderRadius: 6, overflow: "hidden", boxShadow: "0 1px 2px rgba(0,0,0,0.06)" },
-  thead: { background: "#fafafa" },
-  th: { padding: "12px 16px", textAlign: "left", fontSize: 13, color: "#8c8c8c", fontWeight: 500, borderBottom: "1px solid #f0f0f0", whiteSpace: "nowrap" },
-  tr: { transition: "background 0.1s" },
-  td: { padding: "12px 16px", fontSize: 14, color: "#595959", borderBottom: "1px solid #f5f5f5", verticalAlign: "middle" },
-  badDot: { width: 8, height: 8, borderRadius: "50%", background: "#fa8c16", flexShrink: 0 },
-  categoryTag: { display: "inline-block", padding: "1px 8px", borderRadius: 12, background: "#E8F4FA", color: "#3B9FD0", fontSize: 12 },
-  qualityTag: { display: "inline-block", padding: "2px 8px", borderRadius: 4, fontSize: 12 },
-  statusTag: { display: "inline-block", padding: "2px 8px", borderRadius: 4, fontSize: 12 },
-  linkBtn: { background: "none", border: "none", color: "#3B9FD0", fontSize: 13, cursor: "pointer", padding: 0 },
-};

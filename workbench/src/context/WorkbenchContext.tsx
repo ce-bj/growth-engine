@@ -47,6 +47,7 @@ import type {
   WeeklyReportRow,
 } from '../types'
 import { contentOpportunitiesData, contentPlanItemsData, contentTasksData } from '../data/contentMock'
+import { portalViewFromTab } from '../data/portalNav'
 import { deriveMaterialBudget } from '../lib/materialBudget'
 import { planContent } from '../lib/contentPlanner'
 
@@ -172,8 +173,26 @@ function createInitialHealth(): HealthSnapshot {
 
 let toastSeq = 0
 
+function readPortalEntry(): ViewId {
+  if (typeof window === 'undefined') return 'dashboard'
+  try {
+    const tab = new URLSearchParams(window.location.search).get('portal')
+    if (!tab) return 'dashboard'
+    return portalViewFromTab(tab) ?? 'dashboard'
+  } catch {
+    return 'dashboard'
+  }
+}
+
 export function WorkbenchProvider({ children }: { children: ReactNode }) {
-  const [view, setView] = useState<ViewId>('dashboard')
+  const [view, setView] = useState<ViewId>(readPortalEntry)
+
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('portal')) return
+    url.searchParams.delete('portal')
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+  }, [])
   const [hasDetected, setHasDetected] = useState(true)
   const [showGuide, setShowGuide] = useState(false)
   const [loadingDashboard, setLoadingDashboard] = useState(false)

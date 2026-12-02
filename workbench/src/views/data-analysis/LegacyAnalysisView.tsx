@@ -592,7 +592,7 @@ function Body({ view }: { view: Exclude<AnalysisViewId, 'board'> }) {
 }
 
 export function LegacyAnalysisView({ view }: { view: ViewId }) {
-  if (view === 'board' || !view.startsWith('analysis')) return null
+  if (view === 'board' || view === 'analysisLegacy' || !view.startsWith('analysis')) return null
   const title = analysisLabel(view)
   return (
     <Chrome title={title}>
