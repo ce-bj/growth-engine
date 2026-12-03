@@ -33,6 +33,7 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   code: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 6l-3 12"/>',
   edit: '<path d="M4 20h4L19 9a2.1 2.1 0 00-3-3L5 17v3zM14.5 7.5l3 3"/>',
+  eye: '<path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/>',
   'external-link': '<path d="M13 5h6v6M19 5l-8 8M17 14v4.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 015 18.5v-9A1.5 1.5 0 016.5 8H11"/>',
   'file-check': '<path d="M14 3H7.5A1.5 1.5 0 006 4.5v15A1.5 1.5 0 007.5 21h9a1.5 1.5 0 001.5-1.5V7l-4-4z"/><path d="M14 3v4h4M9.5 14l2 2 3.5-3.5"/>',
   'file-text': '<path d="M14 3H7.5A1.5 1.5 0 006 4.5v15A1.5 1.5 0 007.5 21h9a1.5 1.5 0 001.5-1.5V7l-4-4z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
@@ -436,15 +437,42 @@ function OverviewCard({ tone, icon, title, desc, meta, pill, onClick }) {
   )
 }
 
+function llmsStamp(date = new Date()) {
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
 function LlmsDetail({ prelaunch, onPreview, onGenerate, onUpload }) {
+  const [updatedAt, setUpdatedAt] = useState('2026-09-23 16:32:14')
+
+  function refreshStamp() {
+    setUpdatedAt(llmsStamp())
+  }
+
+  function handleGenerate() {
+    onGenerate?.()
+    refreshStamp()
+  }
+
+  function handleUpload(event) {
+    const file = event.target.files?.[0]
+    onUpload?.(event)
+    if (file && file.name.toLowerCase().endsWith('.txt') && file.size <= 10 * 1024 * 1024) refreshStamp()
+  }
+
+  const viewButton = (
+    <button type="button" className="llms-view" disabled={prelaunch} onClick={prelaunch ? undefined : onPreview}>
+      <AiIcon name="eye" size={14} />
+      查看
+    </button>
+  )
+
   if (prelaunch) {
     return (
       <div className="llms-admin">
         <p className="llms-alert">llms.txt 要等网站上线后才能生成、上传和预览。</p>
         <div className="llms-actions">
-          <button type="button" disabled>
-            去预览
-          </button>
+          {viewButton}
           <button type="button" disabled>
             一键生成
           </button>
@@ -458,16 +486,18 @@ function LlmsDetail({ prelaunch, onPreview, onGenerate, onUpload }) {
   }
   return (
     <div className="llms-admin">
+      <div className="llms-meta">
+        <span className="llms-source">系统生成</span>
+        <span className="llms-time">更新时间：{updatedAt}</span>
+      </div>
       <div className="llms-actions">
-        <button type="button" className="is-ghost" onClick={onPreview}>
-          去预览
-        </button>
-        <button type="button" className="is-primary" onClick={onGenerate}>
+        {viewButton}
+        <button type="button" className="is-primary" onClick={handleGenerate}>
           一键生成
         </button>
         <label className="is-primary">
           手动上传
-          <input type="file" accept=".txt,text/plain" onChange={onUpload} />
+          <input type="file" accept=".txt,text/plain" onChange={handleUpload} />
         </label>
         <span>仅支持上传txt文件，文件大小不超过10M；</span>
       </div>
