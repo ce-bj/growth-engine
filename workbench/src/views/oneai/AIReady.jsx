@@ -1026,7 +1026,7 @@ function presentFaqItem(item, faqs, faqNote) {
   if (item.id !== 'readable-faq') return item
   const plan = planFaqGenerate(faqs, 'ready')
   const tags = [`已发布 ${plan.published} 条`, `草稿 ${plan.drafts} 条`]
-  const result = faqNote || (plan.published >= 20 ? item.result : `FAQ 已自动补充并上线到数字门户常见问题应用，本次发布 ${plan.count} 条`)
+  const result = faqNote || item.result || 'FAQ 已自动补充并上线到数字门户常见问题应用'
   if (plan.mode === 'drafts') {
     return {
       ...item,
@@ -1043,7 +1043,7 @@ function presentFaqItem(item, faqs, faqNote) {
     result,
     faqJump: false,
     explain: `已发布 ${plan.published} 条，少于 20 条。草稿不计入达标，当前草稿 ${plan.drafts} 条。`,
-    suggest: 'AI 会读取网站上的产品、服务、公司实力与案例，排除已有问答（含草稿）后，把已发布补齐至 20 条，并直接发布到常见问题。',
+    suggest: `当前常见问题应用中已发布 FAQ 共 ${plan.published} 条，不足 20 条。AI 会结合网站上的产品、服务、公司实力与案例，在现有问答基础上增量补充至 20 条，并直接发布到常见问题。`,
   }
 }
 
@@ -1825,8 +1825,8 @@ export function ContentOptimizeBoard() {
 
   function handleOptimize(item, action) {
     if (action === 'agree' && item.id === 'readable-faq') {
-      const added = generateFaqs('ready')
-      setFaqNote(`FAQ 已自动补充并上线到数字门户常见问题应用，本次发布 ${added.length} 条`)
+      generateFaqs('ready')
+      setFaqNote('FAQ 已自动补充并上线到数字门户常见问题应用')
     }
     if (action === 'agree' && !item.action.ignorable && !item.action.form) {
       showToast('info', '该入口即将开放')
@@ -2017,8 +2017,8 @@ export default function AIReady({ focusKey, focusStamp }) {
 
   function handleOptimize(item, action) {
     if (action === 'agree' && item.id === 'readable-faq') {
-      const added = generateFaqs('ready')
-      setFaqNote(`FAQ 已自动补充并上线到数字门户常见问题应用，本次发布 ${added.length} 条`)
+      generateFaqs('ready')
+      setFaqNote('FAQ 已自动补充并上线到数字门户常见问题应用')
     }
     if (action === 'agree' && !item.action.ignorable && !item.action.form) {
       showToast('info', '该入口即将开放')
@@ -2368,9 +2368,12 @@ export default function AIReady({ focusKey, focusStamp }) {
               </label>
             ))}
             <p className="ignore-note-label">
-              <span>{ignoreType === 'other' ? '补充说明' : '补充说明（选填，200 字内）'}</span>
-              {ignoreType === 'other' ? <em>*</em> : null}
+              <span>
+                {ignoreType === 'other' ? '补充说明（必填，200 字内）' : '补充说明（选填）'}
+                {ignoreType === 'other' ? <em>*</em> : null}
+              </span>
             </p>
+            <p className={`ignore-note-count${ignoreNote.length >= 200 ? ' is-full' : ''}`}>{`最多 200 字，已输入 ${ignoreNote.length} 字`}</p>
             <textarea
               className={ignoreError ? 'is-error' : ''}
               maxLength={200}
@@ -2378,7 +2381,7 @@ export default function AIReady({ focusKey, focusStamp }) {
               placeholder={ignoreError ? '请填写补充说明' : '可补充说明'}
               value={ignoreNote}
               onChange={(event) => {
-                setIgnoreNote(event.target.value)
+                setIgnoreNote(event.target.value.slice(0, 200))
                 if (event.target.value.trim()) setIgnoreError(false)
               }}
             />

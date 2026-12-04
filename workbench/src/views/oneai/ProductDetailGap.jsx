@@ -496,8 +496,15 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
       delete next[product.id]
       return next
     })
+    setDetailId(null)
     setOwnStatus('pending')
     setQueuePage(1)
+  }
+
+  function ignoreReasonText(product) {
+    const record = ignored[product.id]
+    if (!record) return ''
+    return record.note ? `${record.label}。${record.note}` : record.label
   }
 
   function canOptimize(product) {
@@ -1026,6 +1033,11 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                             {part}
                           </span>
                         ))}
+                        {ignored[product.id] ? (
+                          <span className="pd-ignore-reason" title={ignoreReasonText(product)}>
+                            {ignoreReasonText(product)}
+                          </span>
+                        ) : null}
                         <button type="button" className="pd-text-link" onClick={() => openDetail(product, false)}>
                           详情
                         </button>
@@ -1037,6 +1049,10 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                           <span className="pd-running">
                             <i className="spin" /> 执行中
                           </span>
+                        ) : ignored[product.id] ? (
+                          <button type="button" className="pd-cell-btn" onClick={() => restoreIgnored(product)}>
+                            取消忽略
+                          </button>
                         ) : step === 'short' ? (
                           <>
                             <button type="button" className="pd-cell-btn" onClick={() => openDetail(product, true)}>
@@ -1116,26 +1132,16 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                   </div>
                 )
               }
-              if (ignored[product.id]) {
-                const record = ignored[product.id]
-                return (
-                  <>
-                    <div className="pd-dialog-body">
-                      <article className="pd-product">
-                        <div className="pd-product-top">
-                          <span className="pd-tag is-wait">已忽略</span>
-                        </div>
-                        <p className="pd-short-lead">{`忽略原因：${record.label}${record.note ? `。${record.note}` : ''}`}</p>
-                      </article>
-                    </div>
-                    <footer className="pd-dialog-foot">
-                      <button type="button" className="pd-btn" onClick={() => restoreIgnored(product)}>
-                        恢复处理
-                      </button>
-                    </footer>
-                  </>
-                )
-              }
+              const ignoredFoot = ignored[product.id] ? (
+                <footer className="pd-dialog-foot is-start">
+                  <button type="button" className="pd-btn" onClick={() => restoreIgnored(product)}>
+                    取消忽略
+                  </button>
+                  <button type="button" className="pd-btn" onClick={() => locateOpened(product, 'web')}>
+                    去查看
+                  </button>
+                </footer>
+              ) : null
               if (edition === 'phase2' && aiPassed[product.id] && SHORT[product.id]) {
                 return (
                   <>
@@ -1189,8 +1195,8 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                           <span className="pd-tag is-wait">内容过少</span>
                         </div>
                         <p className="pd-short-lead">正文内容过少，可以先补充规格、场景等资料，AI再根据资料、产品标题、行业规范优化；也可以不补充，AI直接按产品标题和行业规范优化。</p>
-                        {brief && (brief.text || brief.fileName) ? <p className="pd-short-brief">已补充：{brief.text || brief.fileName}</p> : null}
-                        {productForm?.productId === product.id ? (
+                        {brief && (brief.text || brief.fileName) && !ignored[product.id] ? <p className="pd-short-brief">已补充：{brief.text || brief.fileName}</p> : null}
+                        {!ignored[product.id] && productForm?.productId === product.id ? (
                           <div className="pd-form">
                             <textarea value={productDraft.text} placeholder="可写规格、用途、材质等。例如：直径 6 mm，长度 20 mm，用于机械装配" onChange={(event) => setProductDraft((current) => ({ ...current, text: event.target.value }))} />
                             <FilePick fileName={productDraft.fileName} onPick={(fileName) => setProductDraft((current) => ({ ...current, fileName }))} />
@@ -1199,25 +1205,23 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                               保存资料
                             </button>
                           </div>
-                        ) : (
+                        ) : !ignored[product.id] ? (
                           <button type="button" className="pd-btn" onClick={() => openDetail(product, true)}>
                             补充资料
                           </button>
-                        )}
+                        ) : null}
                       </article>
                     </div>
+                    {ignoredFoot || (
                     <footer className="pd-dialog-foot">
-                      <button type="button" className="pd-btn is-primary" disabled={!!busy || Boolean(ignored[product.id])} onClick={() => runOptimize(product)}>
+                      <button type="button" className="pd-btn is-primary" disabled={!!busy} onClick={() => runOptimize(product)}>
                         优化
                       </button>
-                      {ignored[product.id] ? (
-                        <span className="pd-action-hint">已忽略：{ignored[product.id].label}{ignored[product.id].note ? `。${ignored[product.id].note}` : ''}</span>
-                      ) : (
-                        <button type="button" className="pd-btn" onClick={() => openIgnore(product)}>
-                          忽略此产品
-                        </button>
-                      )}
+                      <button type="button" className="pd-btn" onClick={() => openIgnore(product)}>
+                        忽略此产品
+                      </button>
                     </footer>
+                    )}
                   </>
                 )
               }
@@ -1246,7 +1250,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                               {evidenceOpen[viewKey] ? '收起资料' : '查看资料'}
                             </button>
                           ) : null}
-                          {module.status === 'pending' ? (
+                          {module.status === 'pending' && !ignored[product.id] ? (
                             <button
                               type="button"
                               className="pd-link"
@@ -1291,6 +1295,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                 ) : null}
               </article>
               </div>
+              {ignoredFoot || (
               <footer className="pd-dialog-foot">
                   {isClear(product) ? (
                     <>
@@ -1336,6 +1341,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                     </button>
                   ) : null}
               </footer>
+              )}
               </>
               )
             })()}
@@ -1381,9 +1387,12 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                   </label>
                 ))}
                 <p className="ignore-note-label">
-                  <span>{ignoreType === 'other' ? '补充说明' : '补充说明（选填，200 字内）'}</span>
-                  {ignoreType === 'other' ? <em>*</em> : null}
+                  <span>
+                    {ignoreType === 'other' ? '补充说明（必填，200 字内）' : '补充说明（选填）'}
+                    {ignoreType === 'other' ? <em>*</em> : null}
+                  </span>
                 </p>
+                <p className={`ignore-note-count${ignoreNote.length >= 200 ? ' is-full' : ''}`}>{`最多 200 字，已输入 ${ignoreNote.length} 字`}</p>
                 <textarea
                   className={error ? 'is-error' : ''}
                   maxLength={200}
@@ -1391,7 +1400,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                   placeholder={error || '可补充说明'}
                   value={ignoreNote}
                   onChange={(event) => {
-                    setIgnoreNote(event.target.value)
+                    setIgnoreNote(event.target.value.slice(0, 200))
                     if (event.target.value.trim()) setError('')
                   }}
                 />
