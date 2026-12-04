@@ -359,7 +359,7 @@ function AssistRunView({ run }) {
 
 const PRODUCT_IGNORE_REASONS = [
   { id: 'keep', label: '客户确认保留原内容，不修改' },
-  { id: 'manual', label: '已在页面或后台手动修改，待重检验证' },
+  { id: 'manual', label: '已在页面或后台手动修改' },
   { id: 'mismatch', label: 'AI 建议与页面实际情况不符' },
   { id: 'missing', label: '客户暂未提供相关资料/素材' },
   { id: 'skip', label: '客户暂不需要展示该类内容' },
@@ -1117,6 +1117,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                 )
               }
               if (ignored[product.id]) {
+                const record = ignored[product.id]
                 return (
                   <>
                     <div className="pd-dialog-body">
@@ -1124,6 +1125,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                         <div className="pd-product-top">
                           <span className="pd-tag is-wait">已忽略</span>
                         </div>
+                        <p className="pd-short-lead">{`忽略原因：${record.label}${record.note ? `。${record.note}` : ''}`}</p>
                       </article>
                     </div>
                     <footer className="pd-dialog-foot">

@@ -121,7 +121,7 @@ function hasDiagnosed() {
 }
 const IGNORE_REASONS = [
   { id: 'keep', label: '客户确认保留原内容，不修改' },
-  { id: 'manual', label: '已在页面或后台手动修改，待重检验证' },
+  { id: 'manual', label: '已在页面或后台手动修改' },
   { id: 'mismatch', label: 'AI 建议与页面实际情况不符' },
   { id: 'missing', label: '客户暂未提供相关资料/素材' },
   { id: 'skip', label: '客户暂不需要展示该类内容' },
