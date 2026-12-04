@@ -444,14 +444,17 @@ function llmsStamp(date = new Date()) {
 
 function LlmsDetail({ prelaunch, onPreview, onGenerate, onUpload }) {
   const [updatedAt, setUpdatedAt] = useState('2026-09-23 16:32:14')
+  const [generatedToday, setGeneratedToday] = useState(false)
 
   function refreshStamp() {
     setUpdatedAt(llmsStamp())
   }
 
   function handleGenerate() {
+    if (generatedToday) return
     onGenerate?.()
     refreshStamp()
+    setGeneratedToday(true)
   }
 
   function handleUpload(event) {
@@ -492,9 +495,18 @@ function LlmsDetail({ prelaunch, onPreview, onGenerate, onUpload }) {
       </div>
       <div className="llms-actions">
         {viewButton}
-        <button type="button" className="is-primary" onClick={handleGenerate}>
-          一键生成
-        </button>
+        {generatedToday ? (
+          <span className="llms-generate">
+            <button type="button" disabled>
+              一键生成
+            </button>
+            <span className="llms-hint">今天已自动生成</span>
+          </span>
+        ) : (
+          <button type="button" className="is-primary" onClick={handleGenerate}>
+            一键生成
+          </button>
+        )}
         <label className="is-primary">
           手动上传
           <input type="file" accept=".txt,text/plain" onChange={handleUpload} />
@@ -2202,7 +2214,7 @@ export default function AIReady({ focusKey, focusStamp }) {
           sectionRef={checkRef}
           title="被 AI 看见 · 关键项检查"
           icon="shield"
-          tip="技术层 · 只重新检测这 7 项，不影响内容优化"
+          tip="技术层 · 这 7 项决定网站能不能被 AI 抓取"
           action={
             <span {...marks(S.title)} className="detect-wrap">
               <button
@@ -2217,7 +2229,7 @@ export default function AIReady({ focusKey, focusStamp }) {
               >
                 {seeScanning ? <i className="spin" /> : <AiIcon scopes={[S.title]} name="scan" size={14} />} {seeScanning ? '检测中…' : '重新检测'}
               </button>
-              <span className="detect-hint">可连续重新检测，检测完成后仍可再次检测。</span>
+              <span className="detect-hint">只刷新这 7 项技术检查。</span>
             </span>
           }
         />

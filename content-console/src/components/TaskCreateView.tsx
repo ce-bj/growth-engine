@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useStore } from '../store'
 import { TODAY } from '../data'
+import type { ParsedPublishPlan } from '../pdp/planParser'
 
 // —— 数据映射表配置 ——
 const MAP_ROWS = [
@@ -19,26 +20,35 @@ const COL_OPTS = ['新闻资讯', '公司动态', '技术解读', '产品速递'
 const FREQ_OPTS = ['仅一次', '每天', '每周', '每月']
 const COUNT_OPTS = ['1 篇', '2 篇', '3 篇', '5 篇']
 
-export function TaskCreateView({ directionId }: { directionId?: string }) {
+export function TaskCreateView({
+  directionId,
+  prefill,
+  strategyFocusKey,
+}: {
+  directionId?: string
+  prefill?: ParsedPublishPlan
+  strategyFocusKey?: string
+}) {
   const { createTask, navigate, directions } = useStore()
   const dir = directionId ? directions.find((d) => d.id === directionId) : undefined
 
-  const [title, setTitle] = useState(dir?.title ?? '')
+  const [title, setTitle] = useState(prefill?.title ?? dir?.title ?? '')
   const [topics, setTopics] = useState<string[]>(
-    dir?.topic ? dir.topic.split('/').map((s) => s.trim()).filter(Boolean) : [],
+    prefill?.topics ??
+      (dir?.topic ? dir.topic.split('/').map((s) => s.trim()).filter(Boolean) : []),
   )
   const [topicInput, setTopicInput] = useState('')
-  const [kws, setKws] = useState<string[]>(dir?.kw ?? [])
+  const [kws, setKws] = useState<string[]>(prefill?.kws ?? dir?.kw ?? [])
   const [kwInput, setKwInput] = useState('')
-  const [imgOn, setImgOn] = useState(false)
-  const [app, setApp] = useState(dir?.app ?? APP_OPTS[0])
-  const [col, setCol] = useState(dir?.col ?? COL_OPTS[0])
+  const [imgOn, setImgOn] = useState(prefill?.imgOn ?? false)
+  const [app, setApp] = useState(prefill?.app ?? dir?.app ?? APP_OPTS[0])
+  const [col, setCol] = useState(prefill?.col ?? dir?.col ?? COL_OPTS[0])
   const [mapSel, setMapSel] = useState<string[]>(MAP_ROWS.map((r) => r.opts[0]))
-  const [freq, setFreq] = useState(dir?.freqText ?? '每周')
-  const [count, setCount] = useState(dir?.countText ?? '2 篇')
-  const [start, setStart] = useState(dir?.date ?? '2026-09-22')
-  const [status, setStatus] = useState('review')
-  const [note, setNote] = useState('')
+  const [freq, setFreq] = useState(prefill?.freqText ?? dir?.freqText ?? '每周')
+  const [count, setCount] = useState(prefill?.countText ?? dir?.countText ?? '2 篇')
+  const [start, setStart] = useState(prefill?.start ?? dir?.date ?? '2026-09-22')
+  const [status, setStatus] = useState<string>(prefill?.mode ?? 'review')
+  const [note, setNote] = useState(prefill?.note ?? '')
 
   const addTag = (kind: 'topic' | 'kw', value: string) => {
     const v = value.trim()
@@ -100,7 +110,7 @@ export function TaskCreateView({ directionId }: { directionId?: string }) {
   const publish = () => {
     if (!validate()) return
     const taskStatus = start > TODAY ? 'pending' : 'active'
-    createTask(buildTask(), taskStatus)
+    createTask(buildTask(), taskStatus, strategyFocusKey)
     navigate({ name: 'task-list' })
   }
 

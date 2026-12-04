@@ -827,7 +827,7 @@ export default function ProductEditPage({
           <div className="pdp-subdialog is-wide" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
             <h3>字数过少</h3>
             <p>
-              当前详情正文共 {detailRichTextLength(contentHtml)} 字，不超过 300 字，对 SEO 有影响，建议优化后再发布。
+              当前详情正文共 {detailRichTextLength(contentHtml)} 字。搜索引擎和AI能读到的内容有限，介绍和引用时不容易用到这个页面，建议优化后再发布。
             </p>
             <div className="pdp-subdialog-actions">
               <button type="button" className="pdp-btn" onClick={() => setThinOpen(false)}>

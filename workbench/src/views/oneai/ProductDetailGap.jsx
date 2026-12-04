@@ -110,7 +110,84 @@ const SHORT = {
   'nut-1': true,
 }
 
+const PRODUCT_SITE_ORIGIN = 'https://www.demo-cnc-oem.com'
+const OPENED_WORKBENCH_KEY = 'growth-pdp-opened-workbench'
 const FILE_ACCEPT = '.pdf,.xls,.xlsx,.doc,.docx,.jpg,.jpeg,.png'
+
+function readOpenedWorkbench() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(OPENED_WORKBENCH_KEY) || '{}')
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function OpenedViewMenu({ open, onToggle, onPick }) {
+  const buttonRef = useRef(null)
+  const popRef = useRef(null)
+  const [box, setBox] = useState(null)
+
+  useEffect(() => {
+    if (!open) return undefined
+    const place = () => {
+      const rect = buttonRef.current?.getBoundingClientRect()
+      if (!rect) return
+      setBox({ top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) })
+    }
+    place()
+    const onPointer = (event) => {
+      const target = event.target
+      if (buttonRef.current?.contains(target) || popRef.current?.contains(target)) return
+      onToggle(false)
+    }
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    document.addEventListener('mousedown', onPointer)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+      document.removeEventListener('mousedown', onPointer)
+    }
+  }, [onToggle, open])
+
+  return (
+    <div className="pd-view-menu">
+      <button
+        ref={buttonRef}
+        type="button"
+        className="pd-cell-btn"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={() => onToggle(!open)}
+      >
+        去查看
+        <i className={`pd-chevron${open ? ' is-open' : ''}`} />
+      </button>
+      {open && box
+        ? createPortal(
+            <div
+              ref={popRef}
+              className="pd-view-menu-pop"
+              role="menu"
+              style={{ top: box.top, right: box.right }}
+            >
+              <button type="button" role="menuitem" onClick={() => onPick('web')}>
+                查看网页
+              </button>
+              <button type="button" role="menuitem" onClick={() => onPick('content')}>
+                去内容中心
+              </button>
+              <button type="button" role="menuitem" onClick={() => onPick('current')}>
+                当前页打开
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  )
+}
 const ASSIST_STEP_MS = 700
 const ASSIST_TAIL_MS = 400
 const ASSIST_SHORT_STEPS = ['交给 AI 运营助手', '按产品标题和行业规范生成', '发布上线']
@@ -321,6 +398,8 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
   const [ignoreType, setIgnoreType] = useState('missing')
   const [ignoreNote, setIgnoreNote] = useState('')
   const [assistRun, setAssistRun] = useState(null)
+  const [openedWorkbench, setOpenedWorkbench] = useState(readOpenedWorkbench)
+  const [viewMenuId, setViewMenuId] = useState(null)
   const assistTimers = useRef([])
   const assistLock = useRef(false)
   const reported = useRef(false)
@@ -532,7 +611,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
       setNote(
         edition === 'phase2'
           ? `已为 ${chosen.length} 个产品补充「${shared.name}」。资料齐了就可以执行优化，由 AI 运营助手生成并发布。`
-          : `已为 ${chosen.length} 个产品补充「${shared.name}」，点击「执行优化」将自动带入独立工作台。`,
+          : `已为 ${chosen.length} 个产品补充「${shared.name}」，点击「执行优化」将在当前页打开工作台。`,
       )
     }, 350)
   }
@@ -552,7 +631,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
       setNote(
         edition === 'phase2'
           ? `已为「${product.name}」补充${module.name}。资料齐了就可以执行优化，由 AI 运营助手生成并发布。`
-          : `已为「${product.name}」补充${module.name}，可点击「执行优化」进入独立弹窗工作台审校。`,
+          : `已为「${product.name}」补充${module.name}，可点击「执行优化」在当前页打开工作台。`,
       )
     }, 350)
   }
@@ -582,8 +661,22 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
     }, 350)
   }
 
-  function openWorkbenchForProduct(product) {
+  function rememberWorkbench(productId) {
+    setOpenedWorkbench((current) => {
+      if (current[productId]) return current
+      const next = { ...current, [productId]: true }
+      try {
+        sessionStorage.setItem(OPENED_WORKBENCH_KEY, JSON.stringify(next))
+      } catch {
+        /* 会话存储不可用时，本次页面内仍然显示入口 */
+      }
+      return next
+    })
+  }
+
+  function openWorkbenchForProduct(product, surface = 'popup') {
     if (!product || busy) return
+    if (edition !== 'phase2') rememberWorkbench(product.id)
     if (isShort(product)) {
       const brief = supplied[product.id]?.brief
       window.dispatchEvent(
@@ -600,6 +693,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
             supplied: brief ? { brief: { text: brief.text || '', fileName: brief.fileName || '' } } : {},
             note: '正文少于 300 字，未调用大模型做模块诊断。按产品标题和行业规范生成，已补充的资料一并带上。',
             traceHint: `${product.id}-${Date.now()}`,
+            surface,
           },
         }),
       )
@@ -630,8 +724,18 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
       })),
       supplied: suppliedMap,
       traceHint: `${product.id}-${Date.now()}`,
+      surface,
     }
     window.dispatchEvent(new CustomEvent('growth-open-product-optimize', { detail: payload }))
+  }
+
+  function locateOpened(product, where) {
+    setViewMenuId(null)
+    if (where === 'web') {
+      window.open(`${PRODUCT_SITE_ORIGIN}/product_detail/${product.id}.html`, '_blank', 'noopener,noreferrer')
+      return
+    }
+    openWorkbenchForProduct(product, where === 'content' ? 'content' : 'popup')
   }
 
   function finishAssist(ids) {
@@ -910,6 +1014,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
             <tbody>
               {pageRows.map((product) => {
                 const step = nextStep(product)
+                const openedHere = edition !== 'phase2' && Boolean(openedWorkbench[product.id])
                 return (
                   <tr key={product.id}>
                     <td className="pd-name">{product.name}</td>
@@ -949,7 +1054,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                           <button type="button" className="pd-cell-btn is-primary" disabled={!!busy} onClick={() => runOptimize(product)}>
                             优化
                           </button>
-                        ) : (
+                        ) : openedHere ? null : (
                           <button type="button" className="pd-cell-btn" onClick={() => (edition === 'phase2' ? openDetail(product, false) : runOptimize(product))}>
                             去查看
                           </button>
@@ -958,6 +1063,13 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                           <button type="button" className="pd-cell-btn" onClick={() => openIgnore(product)}>
                             忽略
                           </button>
+                        ) : null}
+                        {openedHere ? (
+                          <OpenedViewMenu
+                            open={viewMenuId === product.id}
+                            onToggle={(next) => setViewMenuId(next ? product.id : null)}
+                            onPick={(where) => locateOpened(product, where)}
+                          />
                         ) : null}
                       </div>
                     </td>
@@ -1005,7 +1117,6 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                 )
               }
               if (ignored[product.id]) {
-                const record = ignored[product.id]
                 return (
                   <>
                     <div className="pd-dialog-body">
@@ -1013,14 +1124,9 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                         <div className="pd-product-top">
                           <span className="pd-tag is-wait">已忽略</span>
                         </div>
-                        <p className="pd-short-lead">
-                          {record.label}
-                          {record.note ? `。${record.note}` : ''}
-                        </p>
                       </article>
                     </div>
                     <footer className="pd-dialog-foot">
-                      <span className="pd-action-hint">已放入「已忽略」。</span>
                       <button type="button" className="pd-btn" onClick={() => restoreIgnored(product)}>
                         恢复处理
                       </button>
@@ -1080,7 +1186,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                         <div className="pd-product-top">
                           <span className="pd-tag is-wait">内容过少</span>
                         </div>
-                        <p className="pd-short-lead">正文少于 300 字，可以先补充规格、场景等资料，AI再根据资料、产品标题、行业规范优化；也可以不补充，AI直接按产品标题和行业规范优化。</p>
+                        <p className="pd-short-lead">正文内容过少，可以先补充规格、场景等资料，AI再根据资料、产品标题、行业规范优化；也可以不补充，AI直接按产品标题和行业规范优化。</p>
                         {brief && (brief.text || brief.fileName) ? <p className="pd-short-brief">已补充：{brief.text || brief.fileName}</p> : null}
                         {productForm?.productId === product.id ? (
                           <div className="pd-form">
@@ -1187,10 +1293,10 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                   {isClear(product) ? (
                     <>
                       <span className="pd-action-hint">
-                        {edition === 'phase2' ? '已发布上线。需要再改时，交给 AI 运营助手执行。' : '已在产品编辑页发布上线，直接同步为「已通过（AI优化）」。'}
+                        {edition === 'phase2' ? '已发布上线。需要再改时，交给 AI 运营助手执行。' : '已发布上线，并同步为「已通过（AI优化）」。'}
                       </span>
                       <button type="button" className="pd-btn" onClick={() => runOptimize(product)}>
-                        {edition === 'phase2' ? '再次优化' : '前往工作台再次优化'}
+                        再次优化
                       </button>
                     </>
                   ) : allowed ? (
@@ -1198,10 +1304,10 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                       <span className="pd-action-hint">
                         {edition === 'phase2'
                           ? '由 AI 运营助手按诊断结果和已补充资料生成，并直接发布上线。'
-                          : '透传锁定行业「紧固件」+ 12 项诊断清单（合格模块原样不动）+ 已补充资料，自动首轮生成'}
+                          : '透传锁定行业「紧固件」+ 12 项诊断清单（合格模块原样不动）+ 已补充资料，在当前页打开工作台'}
                       </span>
                       <button type="button" className="pd-btn is-primary" disabled={!!busy} onClick={() => runOptimize(product)}>
-                        {edition === 'phase2' ? '执行优化' : '执行优化（进入独立工作台）'}
+                        {edition === 'phase2' ? '执行优化' : '执行优化'}
                       </button>
                     </>
                   ) : edition === 'phase2' ? (
@@ -1213,9 +1319,9 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                     </>
                   ) : (
                     <>
-                      <span className="pd-action-hint">仍有待补充事实，建议先在上方补充后再优化；也可直接进入工作台诚实留白。</span>
+                      <span className="pd-action-hint">仍有待补充事实，建议先在上方补充后再优化；也可直接在当前页打开工作台留白。</span>
                       <button type="button" className="pd-btn" disabled={!!busy} onClick={() => openWorkbenchForProduct(product)}>
-                        跳过补充，进工作台留白
+                        跳过补充，进画布留白
                       </button>
                       <button type="button" className="pd-btn" disabled>
                         补齐资料后执行优化

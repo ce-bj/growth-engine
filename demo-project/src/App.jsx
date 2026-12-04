@@ -54,7 +54,7 @@ import EmailMarketingPage from "./components/EmailMarketingPage";
 import DataAnalysisNewPage from "./components/DataAnalysisNewPage";
 import { buildCampaignFromLeadGen, upsertCampaign } from "./automation/emailCampaignStore";
 import ProductEditPage from "./components/ProductEditPage";
-import { getProductById, toEditorProduct } from "./productStore";
+import { getProductById, publishProductRecord, toEditorProduct } from "./productStore";
 import BlankPortalPage from "./components/BlankPortalPage";
 import "./product-edit.css";
 import { parsePageDraftFromToolOutput, slimPageDraftForRequest } from "./templates/pageDraftUtils";
@@ -1339,14 +1339,44 @@ export default function App() {
     setAutoOpenAiStamp((s) => s + 1);
   }, []);
 
+  const openProductFromContentCenter = useCallback((bridge) => {
+    if (!bridge || !bridge.product) return;
+    const p = bridge.product;
+    const isCreate = bridge.mode === "create";
+    const found = !isCreate && p.id ? getProductById(p.id) : null;
+    const base = found ? toEditorProduct(found) : toEditorProduct(null);
+    const editorProduct = {
+      ...base,
+      bizId: isCreate ? "" : (found?.id || p.id || ""),
+      title: p.title || base.title || "",
+      categoryName: p.categoryName || base.categoryName || "产品中心",
+      industry: p.industry || base.industry || "",
+      summary: typeof p.summary === "string" ? p.summary : base.summary,
+      contentHtml: typeof p.contentHtml === "string" ? p.contentHtml : base.contentHtml,
+      aiOptimized: true,
+    };
+    setActiveTab("网站管理");
+    setEditProduct(editorProduct);
+    setAiReadyContext(null);
+    setActiveView("edit");
+  }, []);
+
   useEffect(() => {
+    const decodeBase64UrlJson = (raw) => {
+      const binary = atob(raw.replace(/-/g, "+").replace(/_/g, "/"));
+      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+      return JSON.parse(new TextDecoder().decode(bytes));
+    };
     try {
-      const raw = new URLSearchParams(window.location.search).get("pdpOptimize");
+      const params = new URLSearchParams(window.location.search);
+      const raw = params.get("pdpOptimize");
       if (raw) {
-        const binary = atob(raw.replace(/-/g, "+").replace(/_/g, "/"));
-        const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-        const decoded = JSON.parse(new TextDecoder().decode(bytes));
-        openProductForOptimize(decoded);
+        openProductForOptimize(decodeBase64UrlJson(raw));
+      } else {
+        const bridgeRaw = params.get("portalProduct");
+        if (bridgeRaw) {
+          openProductFromContentCenter(decodeBase64UrlJson(bridgeRaw));
+        }
       }
     } catch {
       /* ignore malformed payload */
@@ -1357,10 +1387,37 @@ export default function App() {
       if (data.type === "growth-open-product-optimize" && data.payload) {
         openProductForOptimize(data.payload);
       }
+      if (data.type === "growth-sync-product-patch" && Array.isArray(data.patches)) {
+        data.patches.forEach((patch) => {
+          if (!patch || !patch.id) return;
+          const existing = getProductById(patch.id);
+          const base = existing ? toEditorProduct(existing) : toEditorProduct(null);
+          publishProductRecord(
+            {
+              ...base,
+              bizId: patch.id,
+              title: patch.name || base.title || "未命名产品",
+              categoryName: patch.categoryName || base.categoryName || "产品中心",
+              industry: patch.industry || base.industry || "",
+              summary: typeof patch.summary === "string" ? patch.summary : base.summary,
+              contentHtml: typeof patch.contentHtml === "string" ? patch.contentHtml : base.contentHtml,
+              aiOptimized: true,
+            },
+            { aiOptimized: true, contentThin: false },
+          );
+        });
+      }
     };
     window.addEventListener("message", onMessage);
+    try {
+      if (window.parent !== window) {
+        window.parent.postMessage({ type: "growth-portal-ready" }, "*");
+      }
+    } catch {
+      /* ignore */
+    }
     return () => window.removeEventListener("message", onMessage);
-  }, [openProductForOptimize]);
+  }, [openProductForOptimize, openProductFromContentCenter]);
   const [assistantOpen, setAssistantOpen] = useState(true);
   const [assistantDraft, setAssistantDraft] = useState("");
   const [assistantMessages, setAssistantMessages] = useState([{ id: "welcome", type: "welcome" }]);
@@ -2973,6 +3030,10 @@ export default function App() {
                             type: "growth-product-published",
                             productId: published.id,
                             productName: published.name,
+                            categoryName: published.category,
+                            industry: published.industry,
+                            summary: published.summary,
+                            contentHtml: published.contentHtml,
                             fromAiReady: Boolean(aiReadyContext),
                             moduleIds: (aiReadyContext?.modules || [])
                               .filter((m) => m.status === "missing")

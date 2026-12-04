@@ -73,7 +73,7 @@ export function DataListView({ initialTab }: { initialTab: 'total' | 'week' | 'm
   return (
     <div className="page">
       <div className="page-head">
-        <button className="btn btn-ghost" onClick={() => navigate({ name: 'home' })}>‹ 返回</button>
+        <button className="btn btn-ghost" onClick={() => navigate({ name: 'ops' })}>‹ 返回</button>
         <h2>内容数据</h2>
       </div>
 

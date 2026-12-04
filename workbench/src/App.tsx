@@ -1,6 +1,6 @@
 import { ConfigProvider } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AdminShell } from './components/AdminShell'
 import {
   EmbedFrame,
@@ -104,22 +104,75 @@ function encodeJsonBase64Url(value: unknown) {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+type SyncedProductPatch = {
+  id: string
+  name?: string
+  categoryName?: string
+  industry?: string
+  summary?: string
+  contentHtml?: string
+  aiOptimized?: boolean
+}
+
+const PRODUCT_PATCH_STORAGE_KEY = 'growth-workbench-pdp-patches-v1'
+
+function readStoredPatches(): Record<string, SyncedProductPatch> {
+  try {
+    const raw = sessionStorage.getItem(PRODUCT_PATCH_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeStoredPatches(patches: Record<string, SyncedProductPatch>) {
+  try {
+    sessionStorage.setItem(PRODUCT_PATCH_STORAGE_KEY, JSON.stringify(patches))
+  } catch {
+    /* ignore */
+  }
+}
+
 function Pages() {
   const { view, toasts, dismissToast, navigate, pushToast } = useWorkbench()
   const [handoff, setHandoff] = useState<AgentHandoff | null>(null)
   const [portalHighlight, setPortalHighlight] = useState('')
   const [portalContent, setPortalContent] = useState('')
   const [portalPdpOptimize, setPortalPdpOptimize] = useState<{ encoded: string; stamp: number } | null>(null)
+  const [portalProductBridge, setPortalProductBridge] = useState<{ encoded: string; stamp: number } | null>(null)
+  const [contentPdpOptimize, setContentPdpOptimize] = useState<{ encoded: string; stamp: number } | null>(null)
+  const [pdpPopup, setPdpPopup] = useState<{ encoded: string; stamp: number } | null>(null)
   const [portalSeo, setPortalSeo] = useState<{ page: string; stamp: number } | null>(null)
+  const syncedPatchesRef = useRef<Record<string, SyncedProductPatch>>(readStoredPatches())
+  const viewRef = useRef(view)
+  viewRef.current = view
 
   useEffect(() => {
     if (view !== 'portalMarketing') setPortalHighlight('')
     if (view !== 'portalSite') {
       setPortalContent('')
       setPortalPdpOptimize(null)
+      setPortalProductBridge(null)
       setPortalSeo(null)
     }
+    if (view !== 'content') {
+      setContentPdpOptimize(null)
+    }
+    if (view !== 'ready') {
+      setPdpPopup(null)
+    }
   }, [view])
+
+  useEffect(() => {
+    if (!pdpPopup) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPdpPopup(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [pdpPopup])
 
   useEffect(() => {
     const allowed = new Set(['marketing', 'assistant', 'content', 'visitor'])
@@ -135,20 +188,91 @@ function Pages() {
         items?: unknown[]
         productId?: string
         productName?: string
+        categoryName?: string
+        industry?: string
+        summary?: string
+        contentHtml?: string
         fromAiReady?: boolean
         moduleIds?: string[]
+        mode?: 'edit' | 'create'
+        product?: Record<string, unknown>
+        where?: 'web' | 'content' | 'current'
+        url?: string
+        encoded?: string
       } | null
       if (!data) return
       if (data.type === 'growth-product-published' && data.productId) {
         markProductPublishedFromWorkbench(data.productId, data.moduleIds)
+        if (typeof data.summary === 'string' || typeof data.contentHtml === 'string') {
+          syncedPatchesRef.current = {
+            ...syncedPatchesRef.current,
+            [data.productId]: {
+              id: data.productId,
+              name: data.productName,
+              categoryName: data.categoryName,
+              industry: data.industry,
+              summary: data.summary,
+              contentHtml: data.contentHtml,
+              aiOptimized: true,
+            },
+          }
+          writeStoredPatches(syncedPatchesRef.current)
+        }
         pushToast(
           'success',
-          `「${data.productName || '产品'}」已发布上线${data.fromAiReady ? '，AI Ready 已直接同步为「已通过（AI优化）」' : ''}`,
+          `「${data.productName || '产品'}」已发布上线${data.fromAiReady ? '，AI Ready 已直接同步为「已通过（AI优化）」' : '，并已同步至数字门户产品库'}`,
         )
+        return
+      }
+      if (data.type === 'growth-portal-ready' || data.type === 'growth-flow-ready') {
+        const target = event.source as Window | null
+        const patches = Object.values(syncedPatchesRef.current)
+        if (patches.length > 0) {
+          target?.postMessage({ type: 'growth-sync-product-patch', patches }, '*')
+        }
+        return
+      }
+      if (data.type === 'growth-open-portal-product' && data.product) {
+        setPortalContent('')
+        setPortalSeo(null)
+        setPortalPdpOptimize(null)
+        setPortalProductBridge({
+          encoded: encodeJsonBase64Url({
+            mode: data.mode || 'edit',
+            product: data.product,
+          }),
+          stamp: Date.now(),
+        })
+        navigate('portalSite')
+        return
+      }
+      if (data.type === 'growth-close-pdp-workbench') {
+        setPdpPopup(null)
+        return
+      }
+      if (data.type === 'growth-pdp-locate') {
+        if (data.where === 'web' && data.url) {
+          window.open(data.url, '_blank', 'noopener,noreferrer')
+          return
+        }
+        if (!data.encoded) return
+        if (data.where === 'content') {
+          setPdpPopup(null)
+          setContentPdpOptimize({ encoded: data.encoded, stamp: Date.now() })
+          navigate('content')
+          return
+        }
+        if (data.where === 'current') {
+          setContentPdpOptimize(null)
+          setPdpPopup({ encoded: data.encoded, stamp: Date.now() })
+          if (viewRef.current !== 'ready') navigate('ready')
+        }
         return
       }
       if (data.type === 'growth-return-ai-ready') {
         setPortalPdpOptimize(null)
+        setContentPdpOptimize(null)
+        setPdpPopup(null)
         setHandoff({
           view: 'ready',
           stamp: Date.now(),
@@ -233,13 +357,21 @@ function Pages() {
     const onOpenProductOptimize = (event: Event) => {
       const detail = (event as CustomEvent<Record<string, unknown>>).detail
       if (!detail) return
+      const surface = detail.surface === 'content' ? 'content' : 'popup'
+      const payload = { ...detail }
+      delete payload.surface
+      const encoded = encodeJsonBase64Url(payload)
       setPortalContent('')
       setPortalSeo(null)
-      setPortalPdpOptimize({
-        encoded: encodeJsonBase64Url(detail),
-        stamp: Date.now(),
-      })
-      navigate('portalSite')
+      setPortalPdpOptimize(null)
+      if (surface === 'content') {
+        setPdpPopup(null)
+        setContentPdpOptimize({ encoded, stamp: Date.now() })
+        navigate('content')
+        return
+      }
+      setContentPdpOptimize(null)
+      setPdpPopup({ encoded, stamp: Date.now() })
     }
 
     const onOpenAssistantTask = (event: Event) => {
@@ -283,13 +415,14 @@ function Pages() {
       {isLegacyAnalysisView(view) && <LegacyAnalysisView view={view} />}
       {isPortalView(view) && (
         <EmbedFrame
-          key={`${view}-${view === 'portalMarketing' ? portalHighlight : ''}-${view === 'portalSite' ? portalContent : ''}-${view === 'portalSite' ? portalPdpOptimize?.stamp ?? '' : ''}-${view === 'portalSite' ? portalSeo?.stamp ?? '' : ''}`}
+          key={`${view}-${view === 'portalMarketing' ? portalHighlight : ''}-${view === 'portalSite' ? portalContent : ''}-${view === 'portalSite' ? portalPdpOptimize?.stamp ?? '' : ''}-${view === 'portalSite' ? portalProductBridge?.stamp ?? '' : ''}-${view === 'portalSite' ? portalSeo?.stamp ?? '' : ''}`}
           src={portalPageUrl(
             portalTabOf(view) ?? '概况',
             view === 'portalMarketing' ? portalHighlight : '',
             view === 'portalSite' ? portalContent : '',
             view === 'portalSite' ? portalPdpOptimize?.encoded ?? '' : '',
             view === 'portalSite' ? portalSeo?.page ?? '' : '',
+            view === 'portalSite' ? portalProductBridge?.encoded ?? '' : '',
           )}
           title={portalTabOf(view) ?? '数字门户'}
         />
@@ -303,7 +436,11 @@ function Pages() {
         <EmbedFrame src={withTask(marketingAgentUrl(), handoff, 'marketing')} title="智能营销页" />
       )}
       {view === 'content' && (
-        <EmbedFrame src={withTask(contentAgentUrl(), handoff, 'content')} title="官网内容发布" />
+        <EmbedFrame
+          key={contentPdpOptimize ? `content-${contentPdpOptimize.stamp}` : 'content'}
+          src={withTask(contentAgentUrl(contentPdpOptimize?.encoded ?? ''), handoff, 'content')}
+          title="内容中心"
+        />
       )}
       {view === 'settings' && <SettingsView />}
       {view === 'ready' && (
@@ -318,6 +455,18 @@ function Pages() {
       )}
       {view === 'knowledge' && <KnowledgeBaseView />}
       {view === 'geoMonitor' && <GeoMonitorView />}
+      {pdpPopup && (
+        <div className="pdp-workbench-modal" role="dialog" aria-modal="true" aria-label="产品详情工作台">
+          <div className="pdp-workbench-modal__panel">
+            <iframe
+              key={pdpPopup.stamp}
+              className="pdp-workbench-modal__frame"
+              src={contentAgentUrl(pdpPopup.encoded, true)}
+              title="产品详情工作台"
+            />
+          </div>
+        </div>
+      )}
       <FixDrawer />
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </AdminShell>

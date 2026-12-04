@@ -206,7 +206,7 @@ function railFromLocation() {
   try {
     const params = new URLSearchParams(window.location.search);
     if (params.get("seo")) return "seo";
-    if (params.get("section") === "product" || params.get("pdpOptimize")) return "product";
+    if (params.get("section") === "product" || params.get("pdpOptimize") || params.get("portalProduct")) return "product";
   } catch {
     /* ignore */
   }

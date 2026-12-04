@@ -1159,18 +1159,6 @@
   white-space: nowrap;
 }
 
-.pl-ai-badge {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  background: rgba(57, 137, 255, 0.1);
-  border: 1px solid rgba(57, 137, 255, 0.28);
-  color: #1d4ed8;
-}
-
-.pl-empty-badge,
 .pl-thin-badge {
   flex-shrink: 0;
   padding: 1px 6px;

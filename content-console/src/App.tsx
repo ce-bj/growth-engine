@@ -1,4 +1,8 @@
 import { StoreProvider, useStore } from './store'
+import { TopNav } from './components/TopNav'
+import { DraftsDrawer } from './components/DraftsDrawer'
+import { ContentCenterHome } from './components/ContentCenterHome'
+import { ProductDetailCanvas } from './components/ProductDetailCanvas'
 import { DataBar } from './components/DataBar'
 import { ColdStart } from './components/ColdStart'
 import { TodoArea } from './components/TodoArea'
@@ -8,12 +12,10 @@ import { TaskListView } from './components/TaskListView'
 import { TaskDetailView } from './components/TaskDetailView'
 import { TaskCreateView } from './components/TaskCreateView'
 import { TaskLogView } from './components/TaskLogView'
-import { GatePreviewModal } from './components/GatePreviewModal'
 
 export function App() {
   return (
     <StoreProvider>
-      <GatePreviewModal />
       <Shell />
     </StoreProvider>
   )
@@ -21,22 +23,39 @@ export function App() {
 
 function Shell() {
   const { view } = useStore()
+  const isCanvas = view.name === 'canvas'
+  const popup = new URLSearchParams(window.location.search).get('popup') === '1'
 
   return (
-    <div className="app-shell">
-      <main className="app-main">
-        {view.name === 'home' && <HomeView />}
+    <div className={`app-shell${isCanvas ? ' is-canvas-mode' : ''}${popup ? ' is-popup' : ''}`}>
+      {popup ? null : <TopNav />}
+      {popup ? null : <DraftsDrawer />}
+      <main className={`app-main${isCanvas ? ' is-canvas-main' : ''}`}>
+        {view.name === 'create' && (
+          <ContentCenterHome
+            prefillPlan={view.prefillPlan}
+            strategyFocusKey={view.strategyFocusKey}
+          />
+        )}
+        {view.name === 'canvas' && <ProductDetailCanvas draftId={view.draftId} />}
+        {view.name === 'ops' && <OpsTasksHomeView />}
         {view.name === 'data-list' && <DataListView initialTab={view.scope} />}
         {view.name === 'task-list' && <TaskListView />}
         {view.name === 'task-detail' && <TaskDetailView id={view.id} />}
-        {view.name === 'task-create' && <TaskCreateView directionId={view.directionId} />}
+        {view.name === 'task-create' && (
+          <TaskCreateView
+            directionId={view.directionId}
+            prefill={view.prefill}
+            strategyFocusKey={view.strategyFocusKey}
+          />
+        )}
         {view.name === 'task-log' && <TaskLogView id={view.id} />}
       </main>
     </div>
   )
 }
 
-function HomeView() {
+function OpsTasksHomeView() {
   return (
     <>
       <DataBar />

@@ -192,7 +192,7 @@ export function AgentOverviewView() {
       )
       return
     }
-    // 点击 [待确认发布] → 一步直达第四幕【智能营销页】或【官网内容发布】的草稿预览界面
+    // 点击 [待确认发布] → 一步直达第四幕【智能营销页】或【内容中心】的草稿预览界面
     window.dispatchEvent(
       new CustomEvent('growth-focus-strategy', {
         detail: {
@@ -203,7 +203,7 @@ export function AgentOverviewView() {
             focusKey: item.focusKey,
             view: item.targetView,
             title: item.title,
-            executor: item.targetView === 'marketing' ? '智能营销页' : '官网内容发布',
+            executor: item.targetView === 'marketing' ? '智能营销页' : '内容中心',
             from: `${overviewMonth.span}诊断`,
             approvedAt: flowState.approvedStrategies[item.focusKey] || item.submittedAt,
             stage: '待预览发布',

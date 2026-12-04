@@ -2,7 +2,7 @@ import type { ViewId } from '../types'
 
 /**
  * 四幕式产品叙事 · 统一状态底座
- * 保证「增长首页」「左侧菜单角标」「访客与漏斗洞察」「优化策略（Gate 1）」「智能营销页 / 官网内容发布（Gate 2）」
+ * 保证「增长首页」「左侧菜单角标」「访客与漏斗洞察」「优化策略（Gate 1）」「智能营销页 / 内容中心（Gate 2）」
  * 读取同一份实时状态，并在 localStorage + window Event / postMessage 之间保持同步。
  */
 
@@ -30,7 +30,7 @@ export interface GrowthTodoItem {
   title: string
   desc: string
   /** 来源智能体标签 */
-  sourceAgent: '洞察与策略' | '智能营销页' | '官网内容发布' | 'AI 友好度体检'
+  sourceAgent: '洞察与策略' | '智能营销页' | '内容中心' | 'AI 友好度体检'
   /** 执行端页面 */
   targetView: 'visitor' | 'marketing' | 'content' | 'ready'
   /** 当前所处两步确认闸门状态 */
@@ -441,7 +441,7 @@ export const BASE_OVERVIEW_DONE: GrowthDoneItem[] = [
   {
     id: 'd7',
     time: '09-16 10:00',
-    agent: '官网内容发布',
+    agent: '内容中心',
     title: '发布 3 篇产品选型指南与工艺问答',
     method: 'agreed',
     liveUrl: 'https://www.demo-cnc-oem.com/blog/cnc-tolerance-guide',
@@ -458,7 +458,7 @@ export const BASE_OVERVIEW_DONE: GrowthDoneItem[] = [
   {
     id: 'd3',
     time: '09-12 10:00',
-    agent: '官网内容发布',
+    agent: '内容中心',
     title: '「六角螺栓 M8×30」产品详情页参数补全上线',
     method: 'agreed',
     liveUrl: 'https://www.demo-cnc-oem.com/products/hex-bolt-m8x30',
@@ -467,7 +467,7 @@ export const BASE_OVERVIEW_DONE: GrowthDoneItem[] = [
   {
     id: 'd2',
     time: '09-09 10:00',
-    agent: '官网内容发布',
+    agent: '内容中心',
     title: '发布 2 篇行业常见问答（FAQ）',
     method: 'agreed',
     liveUrl: 'https://www.demo-cnc-oem.com/blog/cnc-tolerance-guide',
@@ -574,7 +574,7 @@ export function computeGrowthBoard(flow: GrowthFlowState) {
         id: `done-${item.id}`,
         focusKey: item.focusKey,
         time: publishedAt,
-        agent: item.targetView === 'marketing' ? '智能营销页' : '官网内容发布',
+        agent: item.targetView === 'marketing' ? '智能营销页' : '内容中心',
         title: `${item.title.replace(/待确认上线|待确认发布/g, '')}（已确认发布上线）`,
         method: 'agreed',
         liveUrl: toAbsoluteDemoUrl(item.targetUrl),
@@ -591,7 +591,7 @@ export function computeGrowthBoard(flow: GrowthFlowState) {
       activeTodos.push({
         ...item,
         stage: 'pending_publish',
-        sourceAgent: item.targetView === 'marketing' ? '智能营销页' : '官网内容发布',
+        sourceAgent: item.targetView === 'marketing' ? '智能营销页' : '内容中心',
         waitingText: '策略已同意 · AI 已生成草稿待预览发布',
       })
       continue

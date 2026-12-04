@@ -37,8 +37,13 @@ export function marketingAgentUrl() {
   return lanServiceUrl(import.meta.env.VITE_MARKETING_AGENT_URL, 5186)
 }
 
-export function contentAgentUrl() {
-  return lanServiceUrl(import.meta.env.VITE_CONTENT_AGENT_URL, 5178, '/?embed=1')
+export function contentAgentUrl(pdpOptimize = '', popup = false) {
+  const url = new URL(lanServiceUrl(import.meta.env.VITE_CONTENT_AGENT_URL, 5178, '/?embed=1'), window.location.origin)
+  if (pdpOptimize) {
+    url.searchParams.set('pdpOptimize', pdpOptimize)
+  }
+  if (popup) url.searchParams.set('popup', '1')
+  return url.toString()
 }
 
 /** 数字门户里的 AI 运营助手对话界面（?embed=assistant）。
@@ -67,7 +72,14 @@ function portalOrigin() {
 }
 
 /** 数字门户里的某个顶栏页面，隐藏门户自己的顶栏后嵌入工作台。 */
-export function portalPageUrl(tab: string, highlightId = '', content = '', pdpOptimize = '', seo = '') {
+export function portalPageUrl(
+  tab: string,
+  highlightId = '',
+  content = '',
+  pdpOptimize = '',
+  seo = '',
+  portalProduct = '',
+) {
   const url = new URL(portalOrigin(), window.location.origin)
   url.searchParams.set('embed', 'page')
   if (highlightId) url.searchParams.set('highlight', highlightId)
@@ -75,6 +87,10 @@ export function portalPageUrl(tab: string, highlightId = '', content = '', pdpOp
   if (pdpOptimize) {
     url.searchParams.set('section', 'product')
     url.searchParams.set('pdpOptimize', pdpOptimize)
+  }
+  if (portalProduct) {
+    url.searchParams.set('section', 'product')
+    url.searchParams.set('portalProduct', portalProduct)
   }
   if (seo) url.searchParams.set('seo', seo)
   url.hash = tab

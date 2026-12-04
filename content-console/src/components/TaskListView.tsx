@@ -67,7 +67,7 @@ export function TaskListView() {
   return (
     <div className="page">
       <div className="page-head">
-        <button className="btn btn-ghost" onClick={() => navigate({ name: 'home' })}>‹ 返回</button>
+        <button className="btn btn-ghost" onClick={() => navigate({ name: 'ops' })}>‹ 返回</button>
         <h2>发布任务</h2>
         <div className="head-acts">
           <button className="btn btn-primary" onClick={() => navigate({ name: 'task-create' })}>

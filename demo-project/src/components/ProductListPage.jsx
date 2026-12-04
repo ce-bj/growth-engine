@@ -18,8 +18,6 @@ function ProductMarks({ row }) {
     );
   }
   if (row.contentThin) return <span className="pl-thin-badge">内容过少</span>;
-  if (row.aiOptimized) return <span className="pl-ai-badge">AI优化</span>;
-  if (!row.contentHtml) return <span className="pl-empty-badge">正文为空</span>;
   return null;
 }
 

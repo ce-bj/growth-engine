@@ -52,7 +52,7 @@ const PAGE: Record<string, { name: string; hint: string }> = {
   intake: { name: '访客洞察与策略', hint: '看访客漏斗与趋势变化，逐条拍板页面优化策略' },
   visitor: { name: '访客洞察与策略', hint: '看访客漏斗与趋势变化，逐条拍板页面优化策略' },
   marketing: { name: '智能营销页', hint: '看在投的落地页和留资' },
-  content: { name: '内容发布', hint: '看在线产品和文章，准备发布或修改' },
+  content: { name: '内容中心', hint: '对话生成/优化产品详情、创建周期发布计划，查看待办与任务' },
   knowledge: { name: '知识库', hint: '看已发布的企业资料' },
   settings: { name: '站点设置', hint: '看站点、域名和基础配置' },
   ready: { name: 'AI Ready', hint: '看站点能不能被 AI 读懂' },
