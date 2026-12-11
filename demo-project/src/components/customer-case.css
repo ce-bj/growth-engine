@@ -324,12 +324,14 @@
 }
 
 .ccase-top {
-  height: 48px;
+  min-height: 48px;
+  height: auto;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 18px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 8px 16px;
   border-bottom: 1px solid #ebeef5;
   background: #fff;
 }
@@ -952,6 +954,15 @@
   transform: scale(0.98);
 }
 
+.ccase-ai-entry-group {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .ccase-ai-entry-top {
   margin-left: auto;
 }
@@ -1068,22 +1079,26 @@
 
 /* Header */
 .ccw-head {
-  height: 52px;
-  padding: 0 18px;
+  min-height: 52px;
+  height: auto;
+  padding: 8px 18px;
   background: var(--cc-sheet);
   border-bottom: 1px solid var(--cc-rule);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   flex: none;
 }
 
 .ccw-head-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   min-width: 0;
+  flex: 1;
 }
 
 .ccw-mark {
@@ -1122,7 +1137,9 @@
   color: var(--cc-stamp-ink);
   font-size: 11px;
   font-weight: 600;
-  white-space: nowrap;
+  line-height: 1.45;
+  white-space: normal;
+  max-width: min(420px, 100%);
 }
 
 .ccw-back-btn {
@@ -2268,6 +2285,26 @@
   border-radius: 4px;
 }
 
+.ccw-html-editor p,
+.ccw-html-preview p {
+  margin: 0 0 12px;
+  line-height: 1.85;
+}
+
+.ccw-html-editor table,
+.ccw-html-preview table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.ccw-html-editor td,
+.ccw-html-editor th,
+.ccw-html-preview td,
+.ccw-html-preview th {
+  white-space: normal;
+  word-break: break-word;
+}
+
 /* Compare Split */
 .ccw-compare-grid {
   display: grid;
@@ -2477,6 +2514,31 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.ccw-refine-log {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ccw-refine-log li {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--cc-ink-meta);
+}
+
+.ccw-refine-log li.is-active {
+  color: var(--cc-ink);
+  font-weight: 600;
+}
+
+.ccw-refine-log li.is-done::before {
+  content: "✓ ";
+  color: var(--cc-ok);
 }
 
 .ccw-refine-row {

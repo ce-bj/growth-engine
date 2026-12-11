@@ -5,6 +5,7 @@ logs/
 dist/
 web/
 .venv/
+.venv-case/
 build-log.txt
 **/__pycache__/
 .vercel

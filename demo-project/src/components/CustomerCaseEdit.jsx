@@ -120,6 +120,7 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
   const [preview, setPreview] = useState(false);
   const [toast, setToast] = useState("");
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiEngine, setAiEngine] = useState("local");
   const [aiUpdatedMeta, setAiUpdatedMeta] = useState(false);
   const editorRef = useRef(null);
   const fileRef = useRef(null);
@@ -189,13 +190,36 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
           返回
         </button>
         <strong>编辑数据</strong>
-        <button type="button" className="ccase-ai-entry ccase-ai-entry-top" onClick={() => setAiOpen(true)}>
-          <span className="ccase-entry-dots" aria-hidden>
-            <i />
-            <i />
-          </span>
-          客户案例一键优化
-        </button>
+        <div className="ccase-ai-entry-group">
+          <button
+            type="button"
+            className="ccase-ai-entry"
+            onClick={() => {
+              setAiEngine("local");
+              setAiOpen(true);
+            }}
+          >
+            <span className="ccase-entry-dots" aria-hidden>
+              <i />
+              <i />
+            </span>
+            客户案例一键优化
+          </button>
+          <button
+            type="button"
+            className="ccase-ai-entry"
+            onClick={() => {
+              setAiEngine("real");
+              setAiOpen(true);
+            }}
+          >
+            <span className="ccase-entry-dots" aria-hidden>
+              <i />
+              <i />
+            </span>
+            客户案例一键优化（真实Agent）
+          </button>
+        </div>
       </header>
       <div className="ccase-body">
         <aside className="ccase-side">
@@ -500,6 +524,7 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
       <CaseAiDialog
         open={aiOpen}
         mode="optimize"
+        engine={aiEngine}
         entrySource="detail"
         source={{
           id: form.id || caseId,

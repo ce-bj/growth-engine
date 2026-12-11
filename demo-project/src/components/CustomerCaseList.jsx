@@ -54,12 +54,14 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
   const [toast, setToast] = useState("");
   const [aiOpen, setAiOpen] = useState(false);
   const [aiSource, setAiSource] = useState("list");
+  const [aiEngine, setAiEngine] = useState("local");
 
   useEffect(() => subscribeCases(() => setCases(getCases())), []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("openAiCase") === "1") {
+      setAiEngine("local");
       setAiSource("ai_ready");
       setAiOpen(true);
     }
@@ -211,6 +213,7 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
           type="button"
           className="ccase-ai-entry"
           onClick={() => {
+            setAiEngine("local");
             setAiSource("list");
             setAiOpen(true);
           }}
@@ -220,6 +223,21 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
             <i />
           </span>
           AI 生成客户案例
+        </button>
+        <button
+          type="button"
+          className="ccase-ai-entry"
+          onClick={() => {
+            setAiEngine("real");
+            setAiSource("list");
+            setAiOpen(true);
+          }}
+        >
+          <span className="ccase-entry-dots" aria-hidden>
+            <i />
+            <i />
+          </span>
+          AI 生成客户案例（真实Agent）
         </button>
         <button
           type="button"
@@ -434,6 +452,7 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
       <CaseAiDialog
         open={aiOpen}
         mode="create"
+        engine={aiEngine}
         entrySource={aiSource}
         onClose={() => setAiOpen(false)}
         onOpenCase={(id) => onOpen(id)}

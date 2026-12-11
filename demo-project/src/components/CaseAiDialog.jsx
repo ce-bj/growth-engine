@@ -19,6 +19,7 @@ import {
   getCases,
   trackCaseAiEvent,
 } from "../customerCaseStore";
+import { fetchCaseActivity, fetchCaseAgentHealth, runCustomerCaseAgent } from "../caseAgentClient";
 
 function createEmptyForm() {
   return {
@@ -57,8 +58,10 @@ export default function CaseAiDialog({
   onCommit,
   onApply,
   onOpenCase,
+  engine = "local",
 }) {
   const optimize = mode === "optimize";
+  const realAgent = engine === "real";
 
   // 'idle'（单栏聚焦填单） -> 'generating'（居中简洁进度） -> 'ready'（全宽预览确认）
   const [phase, setPhase] = useState("idle");
@@ -94,14 +97,17 @@ export default function CaseAiDialog({
   const [refineInput, setRefineInput] = useState("");
   const [refineBusy, setRefineBusy] = useState(false);
   const [refineNotice, setRefineNotice] = useState("");
+  const [activityLines, setActivityLines] = useState([]);
   const [committed, setCommitted] = useState(null);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [modelNote, setModelNote] = useState("");
 
   const editorRef = useRef(null);
   const syncedTokenRef = useRef("");
   const lastGenContextRef = useRef(null);
   const timersRef = useRef([]);
   const clockRef = useRef(0);
+  const activityRef = useRef(0);
   const materialFileRef = useRef(null);
   const imageFileRef = useRef(null);
   const refineInputRef = useRef(null);
@@ -128,7 +134,53 @@ export default function CaseAiDialog({
       window.clearInterval(clockRef.current);
       clockRef.current = 0;
     }
+    if (activityRef.current) {
+      window.clearInterval(activityRef.current);
+      activityRef.current = 0;
+    }
   }
+
+  function watchActivity(traceId, afterSeq) {
+    if (activityRef.current) {
+      window.clearInterval(activityRef.current);
+      activityRef.current = 0;
+    }
+    let after = afterSeq || 0;
+    let pending = false;
+    const tick = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const data = await fetchCaseActivity(traceId, after);
+        if (typeof data.seq === "number") after = data.seq;
+        const texts = (data.lines || []).map((line) => line.text).filter(Boolean);
+        if (texts.length) {
+          setActivityLines((prev) => [...prev, ...texts].slice(-6));
+        }
+      } catch {
+        // 轮询失败不打断这一次生成或微调
+      } finally {
+        pending = false;
+      }
+    };
+    tick();
+    activityRef.current = window.setInterval(tick, 1200);
+  }
+
+  useEffect(() => {
+    if (!open || !realAgent) return undefined;
+    let cancelled = false;
+    fetchCaseAgentHealth()
+      .then((data) => {
+        if (!cancelled) setModelNote(data.note || `真实 Agent · ${data.model || "Qwen3.7"}`);
+      })
+      .catch(() => {
+        if (!cancelled) setModelNote("真实 Agent 服务未连接");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, realAgent]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -191,7 +243,7 @@ export default function CaseAiDialog({
 
   useEffect(() => {
     if (phase !== "ready" || !draft || viewMode === "compare" || !editorRef.current) return;
-    const token = `${draft.traceId}_${activeVersionId}_${draft.body?.length || 0}`;
+    const token = `${draft.traceId}_${activeVersionId}_${draft.body || ""}`;
     if (syncedTokenRef.current === token) return;
     editorRef.current.innerHTML = isViewingV0
       ? draft.originalBody || ""
@@ -388,6 +440,110 @@ export default function CaseAiDialog({
       setElapsedSec(Math.max(1, Math.round((Date.now() - startTime) / 1000)));
     }, 350);
 
+    if (realAgent) {
+      setActivityLines([]);
+      watchActivity(traceId, 0);
+      const existingTitles = getCases()
+        .filter((item) => !item.bin && item.id !== source?.id)
+        .map((item) => item.name);
+      runCustomerCaseAgent({
+        mode: optimize ? "optimize" : "create",
+        traceId,
+        form: optimize ? { ...activeForm, anonymityMode: "public" } : activeForm,
+        source: optimize ? source : null,
+        extra,
+        enabledL2,
+        existingTitles,
+      })
+        .then((data) => {
+          clearTimers();
+          const keptTitle = optimize ? source?.name || "" : "";
+          const result = {
+            traceId: data.traceId || traceId,
+            tier: data.tier,
+            title: keptTitle,
+            customerName: (activeForm.customerDisplayName || "").trim(),
+            summary: data.summary || "",
+            body: data.bodyHtml || "",
+            categories: activeForm.categories?.length
+              ? [...activeForm.categories]
+              : [...(source?.categories || [])],
+            cover: activeForm.images?.[0]?.url || source?.cover || "",
+            seoTitle: optimize ? source?.seoTitle || "" : "",
+            keywords: optimize ? source?.keywords || "" : "",
+            seoDesc: optimize ? source?.seoDesc || "" : "",
+            tags: optimize ? [...(source?.tags || [])] : [],
+            quality: {
+              retainedImageCount: data.retainedImageCount || 0,
+              removedComplianceCount: data.removedComplianceCount || 0,
+            },
+            originalTitle: source?.name || "",
+            originalSummary: source?.summary || "",
+            originalBody: source?.body || "",
+          };
+          const v1 = {
+            id: "v1",
+            label: "V1",
+            title: result.title,
+            summary: result.summary,
+            body: result.body,
+            seoTitle: result.seoTitle,
+            keywords: result.keywords,
+            seoDesc: result.seoDesc,
+            tags: [...result.tags],
+            note: optimize ? "真实 Agent 优化版" : "真实 Agent 生成版",
+          };
+          const initVersions = optimize
+            ? [
+                {
+                  id: "v0",
+                  label: "V0 原文",
+                  title: source?.name || "",
+                  summary: source?.summary || "",
+                  body: source?.body || "",
+                  seoTitle: source?.seoTitle || "",
+                  keywords: source?.keywords || "",
+                  seoDesc: source?.seoDesc || "",
+                  tags: [...(source?.tags || [])],
+                  note: "优化前原文",
+                },
+                v1,
+              ]
+            : [v1];
+          lastGenContextRef.current = {
+            lastInput: activeForm,
+            lastOptions: { enabledL2Keys: enabledL2, existingTitles, traceId },
+          };
+          setDraft(result);
+          setVersions(initVersions);
+          setActiveVersionId("v1");
+          setHistory([]);
+          setViewMode("result");
+          setSeoOpen(false);
+          setPhase("ready");
+          setModelNote(data.modelNote || modelNote);
+          const hint = data.missingHints?.[0]?.tip;
+          setRefineNotice(
+            [data.modelNote, ...(data.changeSummary || []), hint].filter(Boolean).join(" · "),
+          );
+          trackCaseAiEvent("case_ai_generate_success", {
+            trace_id: result.traceId,
+            mode,
+            tier: result.tier,
+            engine: "real",
+            model: data.model || "",
+            retained_images: result.quality.retainedImageCount,
+            compliance_removed: result.quality.removedComplianceCount,
+          });
+        })
+        .catch((err) => {
+          clearTimers();
+          setPhase("idle");
+          setError(err?.message || "真实 Agent 调用失败");
+        });
+      return;
+    }
+
     const nextTimers = [];
     steps.forEach((_, idx) => {
       nextTimers.push(window.setTimeout(() => setRunStep(idx + 1), 300 * (idx + 1)));
@@ -550,6 +706,96 @@ export default function CaseAiDialog({
     const snap = snapshotCurrent();
     if (snap) setHistory((prev) => [...prev, snap].slice(-8));
 
+    if (realAgent) {
+      setRefineBusy(true);
+      setRefineNotice("");
+      setActivityLines(["已提交微调，正在看你的要求"]);
+      const baseDraft = {
+        ...draft,
+        body: isViewingV0 ? draft.body : editorRef.current?.innerHTML || draft.body,
+      };
+      const traceId = draft.traceId;
+      fetchCaseActivity(traceId, 0, true)
+        .then((head) => head?.seq || 0)
+        .catch(() => 0)
+        .then((seq) => {
+          watchActivity(traceId, seq);
+          return runCustomerCaseAgent({
+            mode: "refine",
+            traceId,
+            instruction: text,
+            form: optimize ? { ...form, anonymityMode: "public" } : form,
+            source,
+            extra,
+            enabledL2,
+            currentDraft: {
+              title: baseDraft.title,
+              summary: baseDraft.summary,
+              body: baseDraft.body,
+              seoTitle: baseDraft.seoTitle,
+              keywords: baseDraft.keywords,
+              seoDesc: baseDraft.seoDesc,
+              tags: baseDraft.tags || [],
+            },
+          });
+        })
+        .then((data) => {
+          const refined = {
+            ...baseDraft,
+            traceId: data.traceId || baseDraft.traceId,
+            tier: data.tier || baseDraft.tier,
+            title: baseDraft.title,
+            summary: data.summary || baseDraft.summary,
+            body: data.bodyHtml || baseDraft.body,
+            seoTitle: baseDraft.seoTitle,
+            keywords: baseDraft.keywords,
+            seoDesc: baseDraft.seoDesc,
+            tags: baseDraft.tags,
+          };
+          const aiCount = versions.filter((v) => v.id !== "v0").length;
+          const nextLabel = `V1.${aiCount}`;
+          const nextId = `v1_${aiCount}`;
+          syncedTokenRef.current = "";
+          setDraft(refined);
+          setVersions((prev) => [
+            ...prev,
+            {
+              id: nextId,
+              label: nextLabel,
+              title: refined.title,
+              summary: refined.summary,
+              body: refined.body,
+              seoTitle: refined.seoTitle,
+              keywords: refined.keywords,
+              seoDesc: refined.seoDesc,
+              tags: [...(refined.tags || [])],
+              note: data.changeSummary?.[0] || text,
+            },
+          ]);
+          setActiveVersionId(nextId);
+          setViewMode("result");
+          setRefineInput("");
+          setModelNote(data.modelNote || modelNote);
+          setRefineNotice(
+            `${nextLabel} · ${[data.modelNote, ...(data.changeSummary || [])].filter(Boolean).join(" · ")}`,
+          );
+          trackCaseAiEvent("case_ai_quick_refine", {
+            trace_id: refined.traceId,
+            instruction: text,
+            version: nextLabel,
+            engine: "real",
+          });
+        })
+        .catch((err) => {
+          setRefineNotice(err?.message || "真实 Agent 微调失败");
+        })
+        .finally(() => {
+          clearTimers();
+          setRefineBusy(false);
+        });
+      return;
+    }
+
     setRefineBusy(true);
     setRefineNotice("");
     const baseDraft = {
@@ -618,10 +864,12 @@ export default function CaseAiDialog({
     const latestBody = isViewingV0
       ? draft.body
       : editorRef.current?.innerHTML || draft.body;
-    const cleanTitle = draft.title.trim() || "未命名客户案例";
+    const customerName = (draft.customerName ?? form.customerDisplayName ?? "").trim();
+    const cleanTitle = draft.title.trim() || customerName || "未命名客户案例";
     return {
       title: cleanTitle,
       name: cleanTitle,
+      customerName,
       summary: draft.summary.trim(),
       body: latestBody,
       categories: draft.categories?.length ? draft.categories : ["智慧交运"],
@@ -744,19 +992,23 @@ export default function CaseAiDialog({
 
   requestCloseRef.current = requestClose;
 
-  const genSteps = optimize
-    ? [
-        "提取原文事实并锁定原图",
-        "整理原文表述",
-        "重构正文并补齐 SEO 与标签",
-      ]
-    : [
-        "读取单案素材与网站档案",
-        form.enableWebSearch
-          ? "补充行业工况背景并校验合规"
-          : "校验事实与品牌合规规则",
-        "生成正文排版、SEO 与标签",
-      ];
+  const genSteps = realAgent
+    ? optimize
+      ? ["读取原文、原图和网站档案", "客户案例 Agent 重构案例", "校验事实、合规并编译正文"]
+      : ["读取表单、档案和关联产品", "客户案例 Agent 生成案例", "校验事实、合规并编译正文"]
+    : optimize
+      ? [
+          "提取原文事实并锁定原图",
+          "整理原文表述",
+          "重构正文并补齐 SEO 与标签",
+        ]
+      : [
+          "读取单案素材与网站档案",
+          form.enableWebSearch
+            ? "补充行业工况背景并校验合规"
+            : "校验事实与品牌合规规则",
+          "生成正文排版、SEO 与标签",
+        ];
 
   const modalSizeClass =
     phase === "ready"
@@ -804,11 +1056,14 @@ export default function CaseAiDialog({
                   ? "优化预览"
                   : "案例预览"
                 : optimize
-                  ? "客户案例一键优化"
-                  : "AI 生成客户案例"}
+                  ? `客户案例一键优化${realAgent ? "（真实Agent）" : ""}`
+                  : `AI 生成客户案例${realAgent ? "（真实Agent）" : ""}`}
             </h2>
             {phase === "idle" && entrySource === "ai_ready" && (
               <span className="ccw-badge">AI Ready 补案</span>
+            )}
+            {realAgent && modelNote && (
+              <span className="ccw-badge">{modelNote}</span>
             )}
             {phase === "ready" && draft && (
               <>
@@ -1321,6 +1576,7 @@ export default function CaseAiDialog({
 
                 {moreOpen && (
                   <div className="ccw-more-panel">
+                    {!realAgent && (
                     <div className="ccw-field">
                       <div className="ccw-label-row">
                         <label className="ccw-label" htmlFor="ccw-custom-title">
@@ -1336,6 +1592,7 @@ export default function CaseAiDialog({
                         onChange={(e) => patchForm({ customTitle: e.target.value })}
                       />
                     </div>
+                    )}
 
                     <div className="ccw-field">
                       <span className="ccw-label">引用网站档案</span>
@@ -1398,16 +1655,29 @@ export default function CaseAiDialog({
           <div className="ccw-gen-body">
             <div className="ccw-gen-head">
               <span className="ccw-spinner" aria-hidden="true" />
-              <strong>{optimize ? "正在优化案例" : "正在生成案例"}</strong>
+              <strong>
+                {realAgent
+                  ? optimize
+                    ? "正在调用真实 Agent 优化"
+                    : "正在调用真实 Agent 生成"
+                  : optimize
+                    ? "正在优化案例"
+                    : "正在生成案例"}
+              </strong>
               <span className="ccw-gen-sec">{elapsedSec}s</span>
             </div>
             <ol className="ccw-gen-steps">
-              {genSteps.map((stepText, idx) => {
-                const done = runStep > idx;
-                const active = runStep === idx;
+              {(realAgent
+                ? activityLines.length
+                  ? activityLines
+                  : ["正在连接客户案例 Agent"]
+                : genSteps
+              ).map((stepText, idx, list) => {
+                const done = realAgent ? idx < list.length - 1 : runStep > idx;
+                const active = realAgent ? idx === list.length - 1 : runStep === idx;
                 return (
                   <li
-                    key={stepText}
+                    key={`${idx}-${stepText}`}
                     className={done ? "is-done" : active ? "is-active" : ""}
                   >
                     <span className="ccw-step-dot">{done ? "✓" : idx + 1}</span>
@@ -1494,10 +1764,12 @@ export default function CaseAiDialog({
                   <div className="ccw-compare-grid">
                     <div className="ccw-compare-col">
                       <div className="ccw-compare-head">优化前原文</div>
+                      {!realAgent && (
                       <div className="ccw-preview-field">
                         <span>案例名称</span>
                         <div className="ccw-compare-value">{draft.originalTitle || "—"}</div>
                       </div>
+                      )}
                       <div className="ccw-preview-field">
                         <span>案例描述</span>
                         <div className="ccw-compare-value">{draft.originalSummary || "—"}</div>
@@ -1514,10 +1786,18 @@ export default function CaseAiDialog({
                     </div>
                     <div className="ccw-compare-col is-ai">
                       <div className="ccw-compare-head is-ai">优化后</div>
+                      {!realAgent && (
                       <div className="ccw-preview-field">
                         <span>案例名称</span>
                         <div className="ccw-compare-value">{draft.title || "—"}</div>
                       </div>
+                      )}
+                      {realAgent && (
+                      <div className="ccw-preview-field">
+                        <span>客户名称</span>
+                        <div className="ccw-compare-value">{draft.customerName || form.customerDisplayName || "—"}</div>
+                      </div>
+                      )}
                       <div className="ccw-preview-field">
                         <span>案例描述</span>
                         <div className="ccw-compare-value">{draft.summary || "—"}</div>
@@ -1533,6 +1813,7 @@ export default function CaseAiDialog({
                   </div>
                 ) : (
                   <div className={`ccw-paper${phonePreview ? " is-phone" : ""}`}>
+                    {!realAgent && (
                     <label className="ccw-preview-field">
                       <span>案例名称</span>
                       <input
@@ -1542,6 +1823,19 @@ export default function CaseAiDialog({
                         onChange={(e) => setDraft({ ...draft, title: e.target.value })}
                       />
                     </label>
+                    )}
+                    {realAgent && (
+                    <label className="ccw-preview-field">
+                      <span>客户名称</span>
+                      <input
+                        className="ccw-input"
+                        value={draft.customerName ?? form.customerDisplayName ?? ""}
+                        disabled={isViewingV0}
+                        placeholder="客户全称或脱敏称谓"
+                        onChange={(e) => setDraft({ ...draft, customerName: e.target.value })}
+                      />
+                    </label>
+                    )}
                     <label className="ccw-preview-field">
                       <span>案例描述</span>
                       <textarea
@@ -1562,7 +1856,8 @@ export default function CaseAiDialog({
                       />
                     </div>
 
-                    {/* 折叠 SEO 与标签 */}
+                    {/* 真实 Agent 一期不生成 SEO；本地原型仍保留 */}
+                    {!realAgent && (
                     <div className="ccw-seo-box">
                       <button
                         type="button"
@@ -1652,6 +1947,7 @@ export default function CaseAiDialog({
                         </div>
                       )}
                     </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1659,6 +1955,17 @@ export default function CaseAiDialog({
 
             {/* 底部：微调 + 确认落库 */}
             <footer className="ccw-ready-foot">
+              {realAgent && refineBusy && (
+                <ol className="ccw-refine-log">
+                  {(activityLines.length ? activityLines : ["已提交微调，正在看你的要求"]).map(
+                    (line, idx, list) => (
+                      <li key={`${idx}-${line}`} className={idx === list.length - 1 ? "is-active" : "is-done"}>
+                        {line}
+                      </li>
+                    ),
+                  )}
+                </ol>
+              )}
               <div className="ccw-refine-row">
                 <div className="ccw-refine-chips">
                   {QUICK_REFINES.map((item) => {
