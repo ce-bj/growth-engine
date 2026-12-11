@@ -123,71 +123,6 @@ function readOpenedWorkbench() {
   }
 }
 
-function OpenedViewMenu({ open, onToggle, onPick }) {
-  const buttonRef = useRef(null)
-  const popRef = useRef(null)
-  const [box, setBox] = useState(null)
-
-  useEffect(() => {
-    if (!open) return undefined
-    const place = () => {
-      const rect = buttonRef.current?.getBoundingClientRect()
-      if (!rect) return
-      setBox({ top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) })
-    }
-    place()
-    const onPointer = (event) => {
-      const target = event.target
-      if (buttonRef.current?.contains(target) || popRef.current?.contains(target)) return
-      onToggle(false)
-    }
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
-    document.addEventListener('mousedown', onPointer)
-    return () => {
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', place, true)
-      document.removeEventListener('mousedown', onPointer)
-    }
-  }, [onToggle, open])
-
-  return (
-    <div className="pd-view-menu">
-      <button
-        ref={buttonRef}
-        type="button"
-        className="pd-cell-btn"
-        aria-expanded={open}
-        aria-haspopup="menu"
-        onClick={() => onToggle(!open)}
-      >
-        去查看
-        <i className={`pd-chevron${open ? ' is-open' : ''}`} />
-      </button>
-      {open && box
-        ? createPortal(
-            <div
-              ref={popRef}
-              className="pd-view-menu-pop"
-              role="menu"
-              style={{ top: box.top, right: box.right }}
-            >
-              <button type="button" role="menuitem" onClick={() => onPick('web')}>
-                查看网页
-              </button>
-              <button type="button" role="menuitem" onClick={() => onPick('content')}>
-                去内容中心
-              </button>
-              <button type="button" role="menuitem" onClick={() => onPick('current')}>
-                当前页打开
-              </button>
-            </div>,
-            document.body,
-          )
-        : null}
-    </div>
-  )
-}
 const ASSIST_STEP_MS = 700
 const ASSIST_TAIL_MS = 400
 const ASSIST_SHORT_STEPS = ['交给 AI 运营助手', '按产品标题和行业规范生成', '发布上线']
@@ -399,7 +334,6 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
   const [ignoreNote, setIgnoreNote] = useState('')
   const [assistRun, setAssistRun] = useState(null)
   const [openedWorkbench, setOpenedWorkbench] = useState(readOpenedWorkbench)
-  const [viewMenuId, setViewMenuId] = useState(null)
   const assistTimers = useRef([])
   const assistLock = useRef(false)
   const reported = useRef(false)
@@ -736,13 +670,8 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
     window.dispatchEvent(new CustomEvent('growth-open-product-optimize', { detail: payload }))
   }
 
-  function locateOpened(product, where) {
-    setViewMenuId(null)
-    if (where === 'web') {
-      window.open(`${PRODUCT_SITE_ORIGIN}/product_detail/${product.id}.html`, '_blank', 'noopener,noreferrer')
-      return
-    }
-    openWorkbenchForProduct(product, where === 'content' ? 'content' : 'popup')
+  function openProductPage(product) {
+    window.open(`${PRODUCT_SITE_ORIGIN}/product_detail/${product.id}.html`, '_blank', 'noopener,noreferrer')
   }
 
   function finishAssist(ids) {
@@ -1058,20 +987,39 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                             <button type="button" className="pd-cell-btn" onClick={() => openDetail(product, true)}>
                               补充资料
                             </button>
+                            {openedHere ? (
+                              <button type="button" className="pd-cell-btn is-primary" onClick={() => openWorkbenchForProduct(product)}>
+                                优化草稿
+                              </button>
+                            ) : (
+                              <button type="button" className="pd-cell-btn is-primary" disabled={!!busy} onClick={() => runOptimize(product)}>
+                                优化
+                              </button>
+                            )}
+                          </>
+                        ) : step === 'supply' ? (
+                          <>
+                            <button type="button" className="pd-cell-btn is-primary" onClick={() => openDetail(product, true)}>
+                              补充资料
+                            </button>
+                            {openedHere ? (
+                              <button type="button" className="pd-cell-btn" onClick={() => openWorkbenchForProduct(product)}>
+                                优化草稿
+                              </button>
+                            ) : null}
+                          </>
+                        ) : step === 'optimize' ? (
+                          openedHere ? (
+                            <button type="button" className="pd-cell-btn is-primary" onClick={() => openWorkbenchForProduct(product)}>
+                              优化草稿
+                            </button>
+                          ) : (
                             <button type="button" className="pd-cell-btn is-primary" disabled={!!busy} onClick={() => runOptimize(product)}>
                               优化
                             </button>
-                          </>
-                        ) : step === 'supply' ? (
-                          <button type="button" className="pd-cell-btn is-primary" onClick={() => openDetail(product, true)}>
-                            补充资料
-                          </button>
-                        ) : step === 'optimize' ? (
-                          <button type="button" className="pd-cell-btn is-primary" disabled={!!busy} onClick={() => runOptimize(product)}>
-                            优化
-                          </button>
-                        ) : openedHere ? null : (
-                          <button type="button" className="pd-cell-btn" onClick={() => (edition === 'phase2' ? openDetail(product, false) : runOptimize(product))}>
+                          )
+                        ) : (
+                          <button type="button" className="pd-cell-btn" onClick={() => openProductPage(product)}>
                             去查看
                           </button>
                         )}
@@ -1080,12 +1028,15 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                             忽略
                           </button>
                         ) : null}
-                        {openedHere ? (
-                          <OpenedViewMenu
-                            open={viewMenuId === product.id}
-                            onToggle={(next) => setViewMenuId(next ? product.id : null)}
-                            onPick={(where) => locateOpened(product, where)}
-                          />
+                        {openedHere && !ignored[product.id] && step !== 'view' ? (
+                          <button type="button" className="pd-cell-btn" onClick={() => openProductPage(product)}>
+                            去查看
+                          </button>
+                        ) : null}
+                        {openedHere && !ignored[product.id] && step === 'view' ? (
+                          <button type="button" className="pd-cell-btn" onClick={() => openWorkbenchForProduct(product)}>
+                            优化草稿
+                          </button>
                         ) : null}
                       </div>
                     </td>
@@ -1132,12 +1083,17 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                   </div>
                 )
               }
+              const viewPage = (
+                <button type="button" className="pd-btn" onClick={() => openProductPage(product)}>
+                  去查看
+                </button>
+              )
               const ignoredFoot = ignored[product.id] ? (
                 <footer className="pd-dialog-foot is-start">
                   <button type="button" className="pd-btn" onClick={() => restoreIgnored(product)}>
                     取消忽略
                   </button>
-                  <button type="button" className="pd-btn" onClick={() => locateOpened(product, 'web')}>
+                  <button type="button" className="pd-btn" onClick={() => openProductPage(product)}>
                     去查看
                   </button>
                 </footer>
@@ -1153,6 +1109,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                         <p className="pd-short-lead">原文内容过少，AI已优化完成。</p>
                       </article>
                     </div>
+                    <footer className="pd-dialog-foot">{viewPage}</footer>
                   </>
                 )
               }
@@ -1181,6 +1138,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                     </div>
                     <footer className="pd-dialog-foot">
                       <span className="pd-action-hint">以上为发布后的模块结果。</span>
+                      {viewPage}
                     </footer>
                   </>
                 )
@@ -1220,6 +1178,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                       <button type="button" className="pd-btn" onClick={() => openIgnore(product)}>
                         忽略此产品
                       </button>
+                      {viewPage}
                     </footer>
                     )}
                   </>
@@ -1340,6 +1299,7 @@ export default function ProductDetailGap({ detecting, onResolved, onProductIgnor
                       忽略此产品
                     </button>
                   ) : null}
+                  {viewPage}
               </footer>
               )}
               </>

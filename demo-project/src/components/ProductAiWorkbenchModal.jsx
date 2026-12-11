@@ -25,14 +25,9 @@ const QUICK_REFINES = [
 const WEB_SEARCH_TIMEOUT_MS = 120000; // PRD 明确：L4 外部联网抓取超时上限 2 分钟
 
 function buildSteps(enableWebSearch) {
-  const steps = [
-    "读取 L1 单品资料、原有正文及图片并锁定原图",
-    "注入 L2 网站画像档案与 L3 行业/SEO 规范",
-  ];
-  if (enableWebSearch) {
-    steps.push("L4 外部联网检索同品类结构与高频 FAQ（超时上限 2 分钟）");
-  }
-  steps.push("生成摘要与结构化 HTML 正文并执行格式清洗");
+  const steps = ["读取当前详情与补充资料", "对齐行业规范与网站档案"];
+  if (enableWebSearch) steps.push("补充同类结构与常见问题");
+  steps.push("生成摘要与正文");
   return steps;
 }
 
@@ -61,7 +56,8 @@ export default function ProductAiWorkbenchModal({
   const [profileFields, setProfileFields] = useState(() =>
     SITE_PROFILE_ARCHIVE.fields.map((item) => ({ ...item, enabled: true })),
   );
-  const [profileOpen, setProfileOpen] = useState(false);
+  const [materialOpen, setMaterialOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [industry, setIndustry] = useState(
     () => aiReadyContext?.industry || product?.industry || (productName.includes("搅拌") ? "饲料加工机械" : productName.includes("螺栓") || productName.includes("螺母") ? "紧固件" : "通用工业品"),
   );
@@ -78,6 +74,7 @@ export default function ProductAiWorkbenchModal({
 
   // 成稿与编辑状态
   const [draftSummary, setDraftSummary] = useState("");
+  const [draftTitle, setDraftTitle] = useState(() => product?.title || "");
   const [draftMeta, setDraftMeta] = useState(null);
   const [placeholderCount, setPlaceholderCount] = useState(0);
   const [initialSnapshot, setInitialSnapshot] = useState(null);
@@ -109,7 +106,6 @@ export default function ProductAiWorkbenchModal({
   const timersRef = useRef([]);
   const clockRef = useRef(0);
   const focusCursorRef = useRef(0);
-  const autoTriggeredRef = useRef(false);
 
   const hasAiReadySupplied = Boolean(
     aiReadyContext?.supplied && Object.keys(aiReadyContext.supplied).length > 0,
@@ -152,8 +148,11 @@ export default function ProductAiWorkbenchModal({
             : "通用工业品"),
     );
     setStrategy("honest_placeholder");
+    setMaterialOpen(false);
+    setMoreOpen(false);
     setPhase("idle");
     setDraftMeta(null);
+    setDraftTitle(product?.title || "");
     setDraftSummary("");
     currentHtmlRef.current = "";
     setHistory([]);
@@ -166,7 +165,6 @@ export default function ProductAiWorkbenchModal({
     setPlaceholderFilledCount(0);
     setStatusNotice("");
     setErrorMessage("");
-    autoTriggeredRef.current = false;
 
     trackPdpEvent("pdp_ai_modal_open", {
       source,
@@ -177,15 +175,6 @@ export default function ProductAiWorkbenchModal({
 
     return () => clearRunTimers();
   }, [open, product?.bizId, source, aiReadyContext]);
-
-  // AI Ready 入口透传正常时，按 PRD 自动触发首轮生成（默认策略 A 诚实留白）
-  useEffect(() => {
-    if (!open) return;
-    if (source === "ai_ready_optimize" && aiReadyContext && !payloadError && !autoTriggeredRef.current) {
-      autoTriggeredRef.current = true;
-      runGenerate("auto", { strategyOverride: "honest_placeholder" });
-    }
-  }, [open, source, aiReadyContext, payloadError]);
 
   // 仅在切换成稿 / 撤销 / 整稿微调 / phase 切换至 ready 后，可靠同步 HTML 到 contentEditable（避免手动打字光标跳动）
   function syncEditorHtml(nextHtml, nextSummary) {
@@ -383,6 +372,11 @@ export default function ProductAiWorkbenchModal({
     setPlaceholderCount(countPlaceholders(html, draftSummary));
   }
 
+  function handleTitleChange(nextValue) {
+    setDraftTitle(nextValue);
+    setManualEdited(true);
+  }
+
   function handleSummaryChange(nextValue) {
     setDraftSummary(nextValue);
     setManualEdited(true);
@@ -534,9 +528,11 @@ export default function ProductAiWorkbenchModal({
   }
 
   function finalizeApply(cleanHtml, cleanSummary) {
+    const nextTitle = draftTitle.trim() || productName;
     const wasModified =
       manualEdited ||
       refineRounds > 0 ||
+      nextTitle !== (product?.title || "") ||
       Boolean(initialSnapshot && (cleanSummary !== initialSnapshot.summary || cleanHtml !== initialSnapshot.html));
 
     trackPdpEvent("pdp_ai_apply_to_editor", {
@@ -553,6 +549,7 @@ export default function ProductAiWorkbenchModal({
 
     setOverwriteConfirm(null);
     onApply?.({
+      title: draftTitle.trim() || productName,
       summary: cleanSummary,
       contentHtml: cleanHtml,
       traceId,
@@ -590,25 +587,34 @@ export default function ProductAiWorkbenchModal({
 
   const steps = buildSteps(enableWebSearch);
   const qualifiedCount = draftMeta?.keptQualifiedModules?.length || 0;
+  const sourcePreview = [extraText.replace(/\s+/g, " ").trim(), uploadedFileName].filter(Boolean).join(" · ");
+  const suppliedCount = aiReadyContext?.supplied ? Object.keys(aiReadyContext.supplied).length : 0;
+  const modalSize = phase === "ready" ? "is-wide" : phase === "generating" ? "is-narrow" : "is-form";
 
   return (
-    <div className="pdp-modal-backdrop" role="dialog" aria-modal="true" aria-label="AI 产品详情工作台">
-      <div className="pdp-modal" onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
+    <div className="pdp-modal-backdrop" role="dialog" aria-modal="true" aria-label="AI优化详情">
+      <div className={`pdp-modal ${modalSize}`} onClick={(e) => e.stopPropagation()}>
         <header className="pdp-modal-head">
           <div className="pdp-head-left">
-            <span className="pdp-ink-dots" aria-hidden>
-              <i />
-              <i />
-            </span>
-            <h2 className="pdp-head-title">AI 产品详情工作台</h2>
-            <span className="pdp-source-tag">
-              {source === "ai_ready_optimize" ? "AI Ready 诊断透传" : "产品编辑页发起"}
-            </span>
-            <span className="pdp-head-product" title={productName}>
-              当前产品：<strong>{productName}</strong>
-            </span>
-            <span className="pdp-head-rule-hint">标题保持不变 · 仅优化摘要与正文</span>
+            {phase === "ready" ? (
+              <button type="button" className="pdp-back-btn" onClick={() => setPhase("idle")}>
+                返回修改并重新生成
+              </button>
+            ) : (
+              <span className="pdp-ink-dots" aria-hidden>
+                <i />
+                <i />
+              </span>
+            )}
+            <h2 className="pdp-head-title">{phase === "ready" ? "详情预览" : "AI优化详情"}</h2>
+            {phase !== "ready" && source === "ai_ready_optimize" && !payloadError && (
+              <span className="pdp-source-tag">AI Ready</span>
+            )}
+            {phase !== "ready" && (
+              <span className="pdp-head-product" title={productName}>
+                {productName}
+              </span>
+            )}
           </div>
 
           <div className="pdp-head-right">
@@ -634,321 +640,216 @@ export default function ProductAiWorkbenchModal({
           </div>
         </header>
 
-        {/* Body */}
         <div className="pdp-modal-body">
-          {/* Left: L1-L4 Input & Strategy Config */}
-          <aside className="pdp-config-pane" aria-label="多源参考资料与策略配置">
-            <div className="pdp-config-scroll">
-              {/* L1 单品核心资料 */}
-              <section className={`pdp-layer-card${aiReadyContext && !payloadError ? " is-trace" : ""}`}>
-                <div className="pdp-layer-head">
-                  <div className="pdp-layer-title">
-                    <span className="pdp-layer-code">L1</span>
-                    单品核心资料
-                  </div>
-                  <span className="pdp-layer-meta">最高事实锚点</span>
-                </div>
-
-                <div className="pdp-kv-row">
-                  <span className="pdp-mini-pill">分类：{categoryName || "未分类"}</span>
-                  <span className="pdp-mini-pill">
-                    原正文：{hasExistingContent ? "已读取" : "空白"}
-                  </span>
-                  {existingImages.length > 0 && (
-                    <span className="pdp-mini-pill is-blue">
-                      原图 {existingImages.length} 张 · 强制保留
-                    </span>
-                  )}
-                </div>
-
-                {/* AI Ready 透传块 */}
-                {source === "ai_ready_optimize" && aiReadyContext && !payloadError && (
-                  <div
-                    style={{
-                      padding: "8px 9px",
-                      borderRadius: 4,
-                      background: "#ffffff",
-                      border: "1px solid var(--pdp-trace-line)",
-                      marginBottom: 8,
-                      fontSize: 11,
-                      color: "var(--pdp-ink-soft)",
-                    }}
-                  >
-                    <div style={{ fontWeight: 600, color: "var(--pdp-stamp-ink)", marginBottom: 4 }}>
-                      已透传 AI Ready 诊断与补充资料
-                    </div>
-                    <div>
-                      锁定行业：<strong>{aiReadyContext.industry}</strong> · 合格保留{" "}
-                      <strong>
-                        {(aiReadyContext.modules || []).filter((m) => m.status === "pass").length}
-                      </strong>{" "}
-                      项 · 待优化{" "}
-                      <strong>
-                        {(aiReadyContext.modules || []).filter((m) => m.status !== "pass").length}
-                      </strong>{" "}
-                      项
-                    </div>
-                    {Object.entries(aiReadyContext.supplied || {}).map(([modKey, ev]) => (
-                      <div key={modKey} style={{ marginTop: 4, color: "var(--pdp-ink)" }}>
-                        • 补充资料（{modKey === "spec" ? "规格参数" : modKey === "service" ? "售后服务" : "包装物流"}）：
-                        {ev.text || ev.fileName}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <label className="pdp-field-label" htmlFor="pdp-extra-input">
-                  补充卖点 / 原始参数文本（可选）
-                </label>
-                <textarea
-                  id="pdp-extra-input"
-                  className="pdp-textarea"
-                  placeholder="粘贴产品参数、材质、工况卖点，例如：材质：304不锈钢；强度等级：8.8级；盐雾测试：72小时"
-                  value={extraText}
-                  onChange={(e) => setExtraText(e.target.value)}
-                />
-
-                {uploadedFileName ? (
-                  <div className="pdp-file-chip">
-                    <span title={uploadedFileName}>已解析文档：{uploadedFileName}</span>
+          {phase === "idle" && (
+            <div className="pdp-form-body">
+              <div className="pdp-form-stack">
+                {payloadError && (
+                  <div className="pdp-banner is-error" style={{ margin: 0 }}>
+                    <span>AI Ready 资料没有载入</span>
                     <button
                       type="button"
-                      className="pdp-link-btn"
+                      className="pdp-btn is-sm"
                       onClick={() => {
-                        setUploadedFileName("");
-                        setUploadedText("");
+                        setPayloadError(false);
+                        setStatusNotice("已重新拉取 AI Ready 诊断清单与补充资料。");
                       }}
                     >
-                      移除
+                      重试
                     </button>
                   </div>
-                ) : (
-                  <div className="pdp-upload-row">
-                    <label className="pdp-upload-label">
-                      <span>+ 上传规格书 / 手册（PDF / Word / TXT）</span>
-                      <input type="file" accept=".pdf,.doc,.docx,.txt" onChange={handleFileUpload} />
-                    </label>
-                  </div>
                 )}
-              </section>
 
-              {/* L2 网站画像档案（现网 6 项） */}
-              <section className="pdp-layer-card">
-                <div className="pdp-layer-head">
-                  <div className="pdp-layer-title">
-                    <span className="pdp-layer-code">L2</span>
-                    网站画像档案
+                <div className="pdp-stat-strip">
+                  <div className="pdp-stat-cell">
+                    <span>正文</span>
+                    <strong>{hasExistingContent ? "已有" : "空白"}</strong>
                   </div>
-                  <button
-                    type="button"
-                    className="pdp-link-btn"
-                    onClick={() => setProfileOpen((v) => !v)}
-                  >
-                    {profileOpen ? "收起详情" : `已启用 ${activeProfileCount}/6`}
-                  </button>
+                  <div className="pdp-stat-cell">
+                    <span>原图</span>
+                    <strong>{existingImages.length} 张</strong>
+                  </div>
+                  <div className="pdp-stat-cell">
+                    <span>分类</span>
+                    <strong>{categoryName || "未分类"}</strong>
+                  </div>
+                  {suppliedCount > 0 && (
+                    <div className="pdp-stat-cell">
+                      <span>已带资料</span>
+                      <strong>{suppliedCount} 项</strong>
+                    </div>
+                  )}
                 </div>
 
-                <div className="pdp-profile-grid">
-                  {profileFields.map((item) => (
-                    <label
-                      key={item.key}
-                      className={`pdp-profile-toggle${item.enabled ? " is-on" : ""}`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={item.enabled}
-                        onChange={(e) =>
-                          setProfileFields((prev) =>
-                            prev.map((f) => (f.key === item.key ? { ...f, enabled: e.target.checked } : f)),
-                          )
-                        }
+                <div className="pdp-field">
+                  <div className="pdp-label-row">
+                    <span className="pdp-label">原始资料</span>
+                    {materialOpen ? (
+                      <button type="button" className="pdp-link-btn" onClick={() => setMaterialOpen(false)}>
+                        收起
+                      </button>
+                    ) : (
+                      <span className="pdp-opt">选填</span>
+                    )}
+                  </div>
+                  {materialOpen ? (
+                    <div className="pdp-source-box">
+                      <textarea
+                        id="pdp-extra-input"
+                        className="pdp-textarea"
+                        placeholder="粘贴参数、材质、工况或规格说明"
+                        value={extraText}
+                        onChange={(e) => setExtraText(e.target.value)}
                       />
-                      <span>{item.label}</span>
-                    </label>
-                  ))}
-                </div>
-
-                {activeProfileCount === 0 && (
-                  <p className="pdp-helper-text">
-                    当前未启用企业背书项，完善网站画像档案可自动丰富企业实力与客户案例。
-                  </p>
-                )}
-
-                {profileOpen && (
-                  <div className="pdp-profile-detail">
-                    {profileFields.map((item) => (
-                      <div key={item.key} className="pdp-profile-item">
-                        <strong>{item.label}：</strong>
-                        {item.value}
+                      <div className="pdp-source-actions">
+                        {uploadedFileName ? (
+                          <span className="pdp-file-name" title={uploadedFileName}>
+                            {uploadedFileName}
+                            <button
+                              type="button"
+                              aria-label="移除文档"
+                              onClick={() => {
+                                setUploadedFileName("");
+                                setUploadedText("");
+                              }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ) : (
+                          <label className="pdp-link-btn">
+                            上传规格书
+                            <input type="file" accept=".pdf,.doc,.docx,.txt" onChange={handleFileUpload} />
+                          </label>
+                        )}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              {/* L3 行业与 SEO/GEO 规范 */}
-              <section className="pdp-layer-card">
-                <div className="pdp-layer-head">
-                  <div className="pdp-layer-title">
-                    <span className="pdp-layer-code">L3</span>
-                    行业与 SEO/GEO 规范
-                  </div>
-                  <span className="pdp-layer-meta">
-                    {source === "ai_ready_optimize" && aiReadyContext?.industry ? "已锁定" : "15 项规范"}
-                  </span>
+                    </div>
+                  ) : (
+                    <button type="button" className="pdp-source-slot" onClick={() => setMaterialOpen(true)}>
+                      {sourcePreview ? (
+                        <span className="pdp-source-preview">{sourcePreview}</span>
+                      ) : (
+                        <span className="pdp-source-empty">+ 粘贴或导入</span>
+                      )}
+                    </button>
+                  )}
                 </div>
 
-                <label className="pdp-field-label" htmlFor="pdp-industry-select">
-                  行业内容规范
-                </label>
-                <select
-                  id="pdp-industry-select"
-                  className="pdp-select"
-                  value={industry}
-                  disabled={source === "ai_ready_optimize" && Boolean(aiReadyContext?.industry) && !payloadError}
-                  onChange={(e) => setIndustry(e.target.value)}
-                >
-                  {INDUSTRY_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
+                <div className="pdp-field">
+                  <label className="pdp-label" htmlFor="pdp-industry-select">
+                    行业规范
+                  </label>
+                  <select
+                    id="pdp-industry-select"
+                    className="pdp-select"
+                    value={industry}
+                    disabled={source === "ai_ready_optimize" && Boolean(aiReadyContext?.industry) && !payloadError}
+                    onChange={(e) => setIndustry(e.target.value)}
+                  >
+                    {INDUSTRY_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                <label className="pdp-field-label" htmlFor="pdp-keywords-input">
-                  目标 SEO/GEO 核心关键词（选填）
-                </label>
-                <input
-                  id="pdp-keywords-input"
-                  className="pdp-input"
-                  placeholder="例如：304不锈钢外六角螺栓, 钢结构锚固"
-                  value={keywords}
-                  onChange={(e) => setKeywords(e.target.value)}
-                />
-              </section>
-
-              {/* L4 外部联网参考 */}
-              <section className="pdp-layer-card">
-                <div className="pdp-switch-row">
-                  <div className="pdp-layer-title">
-                    <span className="pdp-layer-code">L4</span>
-                    外部联网参考（可选）
+                <div className="pdp-field">
+                  <div className="pdp-label-row">
+                    <label className="pdp-label" htmlFor="pdp-keywords-input">
+                      目标关键词
+                    </label>
+                    <span className="pdp-opt">选填</span>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={enableWebSearch}
-                    className={`pdp-switch${enableWebSearch ? " is-on" : ""}`}
-                    onClick={() => setEnableWebSearch((v) => !v)}
+                  <input
+                    id="pdp-keywords-input"
+                    className="pdp-input"
+                    placeholder="如：304不锈钢外六角螺栓"
+                    value={keywords}
+                    onChange={(e) => setKeywords(e.target.value)}
                   />
                 </div>
-                <p className={`pdp-helper-text${isZeroMaterial && !enableWebSearch ? " is-warn" : ""}`}>
-                  {isZeroMaterial && !enableWebSearch
-                    ? "当前单品无原详情且未上传资料，建议开启联网参考以补充同类应用场景与高频 FAQ。"
-                    : "仅参考同行结构写法与采购 FAQ，严禁引入竞品参数或资质；抓取超时上限 2 分钟，超时自动降级。"}
-                </p>
-              </section>
 
-              {/* 缺失信息处理策略 */}
-              <section className="pdp-layer-card">
-                <div className="pdp-layer-head">
-                  <div className="pdp-layer-title">缺失信息处理策略</div>
-                  <span className="pdp-layer-meta">必选</span>
-                </div>
-                <div className="pdp-strategy-list">
-                  <label className={`pdp-strategy-option${strategy === "honest_placeholder" ? " is-on" : ""}`}>
-                    <input
-                      type="radio"
-                      name="pdp-strategy"
-                      checked={strategy === "honest_placeholder"}
-                      onChange={() => setStrategy("honest_placeholder")}
-                    />
-                    <div>
-                      <strong>诚实留白（默认 · 严谨型工业品）</strong>
-                      <span>缺失参数打黄色【请补充】占位符，严禁编造具体数值或认证。</span>
+                <div className="pdp-field">
+                  <div className="pdp-label-row">
+                    <span className="pdp-label" id="pdp-strategy-label">
+                      缺资料时
+                    </span>
+                    <div className="pdp-mode-switch" role="radiogroup" aria-labelledby="pdp-strategy-label">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={strategy === "honest_placeholder"}
+                        className={strategy === "honest_placeholder" ? "is-on" : ""}
+                        onClick={() => setStrategy("honest_placeholder")}
+                      >
+                        留白待补
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={strategy === "general_draft"}
+                        className={strategy === "general_draft" ? "is-on" : ""}
+                        onClick={() => setStrategy("general_draft")}
+                      >
+                        先写通用
+                      </button>
                     </div>
-                  </label>
-                  <label className={`pdp-strategy-option${strategy === "general_draft" ? " is-on" : ""}`}>
-                    <input
-                      type="radio"
-                      name="pdp-strategy"
-                      checked={strategy === "general_draft"}
-                      onChange={() => setStrategy("general_draft")}
-                    />
-                    <div>
-                      <strong>写个通用的自己改（快速建站铺货）</strong>
-                      <span>缺少单品资料时输出行业通用描述兜底，仍严禁编造假数值与假认证。</span>
-                    </div>
-                  </label>
+                  </div>
                 </div>
-              </section>
-            </div>
 
-            <div className="pdp-config-foot">
-              {phase === "generating" ? (
-                <button type="button" className="pdp-btn is-danger-outline" onClick={stopGenerate}>
-                  停止生成（已用时 {elapsedSec}s）
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="pdp-btn is-primary"
-                  disabled={payloadError}
-                  onClick={() => runGenerate(draftMeta ? "retry" : "manual")}
-                >
-                  {draftMeta ? "按当前配置重新生成" : "开始生成详情成稿"}
-                </button>
-              )}
-            </div>
-          </aside>
-
-          {/* Right: Preview + Dual-mode Edit Workspace */}
-          <main className="pdp-work-pane">
-            {/* AI Ready 透传异常兜底强提示 */}
-            {payloadError && (
-              <div className="pdp-banner is-error">
-                <span>未能加载 AI Ready 诊断清单与已补充资料，为避免误覆盖合格模块已暂停自动生成。</span>
-                <button
-                  type="button"
-                  className="pdp-btn is-sm"
-                  onClick={() => {
-                    setPayloadError(false);
-                    setStatusNotice("已重新拉取 AI Ready 诊断清单与补充资料。");
-                  }}
-                >
-                  一键重试拉取
-                </button>
-              </div>
-            )}
-
-            {/* Idle */}
-            {phase === "idle" && (
-              <div className="pdp-empty-state">
-                <div className="pdp-empty-box">
-                  <h3>独立安全工作台 · 成稿审校后再回填</h3>
-                  <p>
-                    确认左侧参考资料与缺失处理策略后，点击左下角「开始生成详情成稿」。
-                    <br />
-                    生成结果支持<strong>直接手动编辑摘要与富文本</strong>、点击黄色占位符填空及底部整稿微调，<strong>绝不会自动发布上线</strong>。
-                  </p>
-                  {isZeroMaterial && (
-                    <div className="pdp-banner is-amber" style={{ margin: "14px 0 0", textAlign: "left" }}>
-                      当前单品仅有产品名称，建议上传规格书或开启左侧「L4 外部联网参考」以获得更贴合的选型与 FAQ 结构。
+                <div className="pdp-more">
+                  <button type="button" className="pdp-more-toggle" onClick={() => setMoreOpen((v) => !v)}>
+                    <span>更多设置</span>
+                    <span className="pdp-opt">
+                      档案 {activeProfileCount}/6 · {enableWebSearch ? "联网开" : "仅站内"}
+                    </span>
+                  </button>
+                  {moreOpen && (
+                    <div className="pdp-more-panel">
+                      <div className="pdp-profile-grid">
+                        {profileFields.map((item) => (
+                          <label
+                            key={item.key}
+                            className={`pdp-profile-toggle${item.enabled ? " is-on" : ""}`}
+                            title={item.value}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={item.enabled}
+                              onChange={(e) =>
+                                setProfileFields((prev) =>
+                                  prev.map((f) => (f.key === item.key ? { ...f, enabled: e.target.checked } : f)),
+                                )
+                              }
+                            />
+                            <span>{item.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="pdp-label-row">
+                        <span className="pdp-label">联网补充</span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={enableWebSearch}
+                          className={`pdp-switch${enableWebSearch ? " is-on" : ""}`}
+                          onClick={() => setEnableWebSearch((v) => !v)}
+                        />
+                      </div>
                     </div>
                   )}
                 </div>
               </div>
-            )}
+            </div>
+          )}
 
-            {/* Generating */}
+          {phase !== "idle" && (
+          <main className="pdp-work-pane">
             {phase === "generating" && (
               <div className="pdp-loading-state">
-                <div style={{ fontSize: 15, fontWeight: 600, color: "var(--pdp-ink)" }}>
-                  ProductDetail_Skill 正在生成摘要与结构化详情…
-                </div>
-                <div style={{ fontSize: 12, color: "var(--pdp-ink-meta)", marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
-                  已耗时 {elapsedSec}s{enableWebSearch ? " · 联网检索超时上限 02:00（超时将自动降级）" : ""}
-                </div>
+                <div className="pdp-gen-title">正在生成详情</div>
+                <div className="pdp-gen-time">{elapsedSec}s</div>
                 <div className="pdp-step-list">
                   {steps.map((step, idx) => (
                     <div
@@ -972,7 +873,7 @@ export default function ProductAiWorkbenchModal({
                       行业规范：{draftMeta?.industryName || industry}
                     </span>
                     <span className="pdp-mini-pill">
-                      策略：{strategy === "honest_placeholder" ? "诚实留白" : "写个通用的自己改"}
+                      {strategy === "honest_placeholder" ? "留白待补" : "先写通用"}
                     </span>
                     {draftMeta?.keptImageCount > 0 && (
                       <span className="pdp-mini-pill is-blue">
@@ -986,15 +887,13 @@ export default function ProductAiWorkbenchModal({
                       </span>
                     )}
                   </div>
-                  <span className="pdp-layer-meta">直接点击正文可手动改字 · 黄色项可点选填空</span>
                 </div>
 
                 {/* 占位符汇总条（诚实留白模式下存在未填占位符时醒目提示） */}
                 {placeholderCount > 0 && (
                   <div className="pdp-banner is-amber">
                     <span>
-                      <strong>当前有 {placeholderCount} 处参数待补充</strong>
-                      （黄色高亮处点击可直接填写；应用到编辑页前将拦截未填占位符）
+                      <strong>{placeholderCount} 处待补充</strong>
                     </span>
                     <button type="button" className="pdp-btn is-sm" onClick={locateNextPlaceholder}>
                       定位下一处
@@ -1002,22 +901,11 @@ export default function ProductAiWorkbenchModal({
                   </div>
                 )}
 
-                {/* 零资料 / 通用兜底 / 联网降级 / 微调回执提示 */}
-                {isZeroMaterial && !statusNotice && (
-                  <div className="pdp-banner is-blue">
-                    <span>
-                      {strategy === "honest_placeholder"
-                        ? "当前参考资料较少，建议上传规格书或直接点击正文黄色高亮处补充参数。"
-                        : "当前单品资料较少，已为您生成行业通用版本，请核对并手动修改关键参数。"}
-                    </span>
+                {draftMeta?.webSearchFallback && (
+                  <div className="pdp-banner is-amber">
+                    <span>联网补充超时，已按站内资料生成。</span>
                   </div>
                 )}
-
-                  {draftMeta?.webSearchFallback && (
-                    <div className="pdp-banner is-amber">
-                      <span>外部联网参考超时（超过 2 分钟），已自动降级为基于站内及您提供的资料为您生成。</span>
-                    </div>
-                  )}
 
                 {statusNotice && (
                   <div className="pdp-banner is-blue">
@@ -1029,22 +917,30 @@ export default function ProductAiWorkbenchModal({
                 )}
 
                 <div className="pdp-canvas-scroll">
-                  {/* 摘要独立编辑区 */}
                   <section className="pdp-summary-card">
                     <div className="pdp-summary-head">
-                      <strong>产品摘要（summary · 同步回填至编辑页「摘要描述」）</strong>
-                      <span className="pdp-char-count">{draftSummary.length} 字（建议 80–120 字）</span>
+                      <strong>产品名称</strong>
+                    </div>
+                    <input
+                      className="pdp-input"
+                      value={draftTitle}
+                      onChange={(e) => handleTitleChange(e.target.value)}
+                    />
+                  </section>
+
+                  <section className="pdp-summary-card">
+                    <div className="pdp-summary-head">
+                      <strong>产品概述</strong>
                     </div>
                     <textarea
                       value={draftSummary}
                       onChange={(e) => handleSummaryChange(e.target.value)}
-                      placeholder="优化后的产品搜索摘要，可直接编辑修改"
                     />
                   </section>
 
-                  {/* 所见即所得轻富文本编辑区 */}
                   <section className="pdp-rich-card">
                     <div className="pdp-rich-toolbar">
+                      <strong>产品详情</strong>
                       <div className="pdp-tool-group" role="toolbar" aria-label="富文本快捷编辑">
                         <button type="button" className="pdp-tool-btn" onClick={() => execRichCmd("bold")} title="加粗">
                           B
@@ -1085,9 +981,6 @@ export default function ProductAiWorkbenchModal({
                           清除格式
                         </button>
                       </div>
-                      <span className="pdp-layer-meta">
-                        所见即所得编辑 · 预览高亮标记在回填时自动剥离
-                      </span>
                     </div>
 
                     <div
@@ -1120,12 +1013,10 @@ export default function ProductAiWorkbenchModal({
                         </button>
                       ))}
                     </div>
-                    <span className="pdp-version-hint">
-                      {versionAligned ? "只记 AI 整稿，手改不记版本" : "当前手改未记入版本"}
-                    </span>
+                    {!versionAligned && <span className="pdp-version-hint">手改未记版本</span>}
                   </div>
                   <div className="pdp-quick-row">
-                    <span className="pdp-quick-label">整稿快捷微调：</span>
+                    <span className="pdp-quick-label">微调</span>
                     {QUICK_REFINES.map((item) => (
                       <button
                         key={item}
@@ -1142,7 +1033,7 @@ export default function ProductAiWorkbenchModal({
                     <input
                       value={refineInput}
                       disabled={refineBusy}
-                      placeholder="输入整稿微调指令（将承接上方最新编辑内容调整整篇，支持右上角撤销上一版）"
+                      placeholder="输入微调要求"
                       onChange={(e) => setRefineInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") triggerGlobalRefine(refineInput, "custom_input");
@@ -1161,32 +1052,51 @@ export default function ProductAiWorkbenchModal({
               </>
             )}
           </main>
+          )}
         </div>
 
         {/* Footer */}
         <footer className="pdp-modal-foot">
           <div className="pdp-foot-note">
-            <span>产品详情无草稿态 · 应用后仅回填编辑页，绝不自动发布上线</span>
             <button
               type="button"
               className="pdp-link-btn"
               onClick={() => setTelemetryOpen((v) => !v)}
             >
-              埋点日志 ({telemetryRows.length})
+              埋点 ({telemetryRows.length})
             </button>
           </div>
           <div className="pdp-foot-actions">
-            <button type="button" className="pdp-btn" onClick={handleAttemptClose}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="pdp-btn is-primary"
-              disabled={phase !== "ready" || refineBusy}
-              onClick={handleRequestApply}
-            >
-              应用到编辑页
-            </button>
+            {phase === "generating" ? (
+              <button type="button" className="pdp-btn is-danger-outline" onClick={stopGenerate}>
+                停止
+              </button>
+            ) : (
+              <>
+                <button type="button" className="pdp-btn" onClick={handleAttemptClose}>
+                  取消
+                </button>
+                {phase === "ready" ? (
+                  <button
+                    type="button"
+                    className="pdp-btn is-primary"
+                    disabled={refineBusy}
+                    onClick={handleRequestApply}
+                  >
+                    应用到编辑页
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="pdp-btn is-primary"
+                    disabled={payloadError}
+                    onClick={() => runGenerate(draftMeta ? "retry" : "manual")}
+                  >
+                    {draftMeta ? "重新生成" : "生成详情预览"}
+                  </button>
+                )}
+              </>
+            )}
           </div>
 
           {telemetryOpen && (
@@ -1306,7 +1216,7 @@ export default function ProductAiWorkbenchModal({
           <div className="pdp-subdialog" onClick={(e) => e.stopPropagation()}>
             <h3>确认替换原编辑页内容？</h3>
             <p>
-              将使用本次生成的<strong>摘要描述</strong>和<strong>产品详情正文</strong>替换原编辑页已有内容（
+              将使用本次生成的<strong>产品名称</strong>、<strong>产品概述</strong>和<strong>产品详情</strong>替换原编辑页已有内容（
               {existingImages.length > 0 ? `原有 ${existingImages.length} 张图片已强制保留，` : ""}
               所有预览高亮标记已自动剥离）。
               <br />

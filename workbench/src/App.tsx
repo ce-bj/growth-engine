@@ -140,6 +140,7 @@ function Pages() {
   const [handoff, setHandoff] = useState<AgentHandoff | null>(null)
   const [portalHighlight, setPortalHighlight] = useState('')
   const [portalContent, setPortalContent] = useState('')
+  const [portalOpenAiCase, setPortalOpenAiCase] = useState(false)
   const [portalPdpOptimize, setPortalPdpOptimize] = useState<{ encoded: string; stamp: number } | null>(null)
   const [portalProductBridge, setPortalProductBridge] = useState<{ encoded: string; stamp: number } | null>(null)
   const [contentPdpOptimize, setContentPdpOptimize] = useState<{ encoded: string; stamp: number } | null>(null)
@@ -153,6 +154,7 @@ function Pages() {
     if (view !== 'portalMarketing') setPortalHighlight('')
     if (view !== 'portalSite') {
       setPortalContent('')
+      setPortalOpenAiCase(false)
       setPortalPdpOptimize(null)
       setPortalProductBridge(null)
       setPortalSeo(null)
@@ -339,10 +341,11 @@ function Pages() {
     }
 
     const onOpenPortalContent = (event: Event) => {
-      const detail = (event as CustomEvent<{ content?: string }>).detail
+      const detail = (event as CustomEvent<{ content?: string; openAiCase?: boolean }>).detail
       setPortalPdpOptimize(null)
       setPortalSeo(null)
       setPortalContent(detail?.content || '常见问题')
+      setPortalOpenAiCase(Boolean(detail?.openAiCase))
       navigate('portalSite')
     }
 
@@ -415,7 +418,7 @@ function Pages() {
       {isLegacyAnalysisView(view) && <LegacyAnalysisView view={view} />}
       {isPortalView(view) && (
         <EmbedFrame
-          key={`${view}-${view === 'portalMarketing' ? portalHighlight : ''}-${view === 'portalSite' ? portalContent : ''}-${view === 'portalSite' ? portalPdpOptimize?.stamp ?? '' : ''}-${view === 'portalSite' ? portalProductBridge?.stamp ?? '' : ''}-${view === 'portalSite' ? portalSeo?.stamp ?? '' : ''}`}
+          key={`${view}-${view === 'portalMarketing' ? portalHighlight : ''}-${view === 'portalSite' ? portalContent : ''}-${view === 'portalSite' && portalOpenAiCase ? 'aiCase' : ''}-${view === 'portalSite' ? portalPdpOptimize?.stamp ?? '' : ''}-${view === 'portalSite' ? portalProductBridge?.stamp ?? '' : ''}-${view === 'portalSite' ? portalSeo?.stamp ?? '' : ''}`}
           src={portalPageUrl(
             portalTabOf(view) ?? '概况',
             view === 'portalMarketing' ? portalHighlight : '',
@@ -423,6 +426,7 @@ function Pages() {
             view === 'portalSite' ? portalPdpOptimize?.encoded ?? '' : '',
             view === 'portalSite' ? portalSeo?.page ?? '' : '',
             view === 'portalSite' ? portalProductBridge?.encoded ?? '' : '',
+            view === 'portalSite' && portalOpenAiCase,
           )}
           title={portalTabOf(view) ?? '数字门户'}
         />

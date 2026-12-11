@@ -1,0 +1,1795 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  CASE_CATEGORIES,
+  CASE_DEMO_PRESETS,
+  CASE_PRODUCTS,
+  CASE_SITE_ARCHIVE,
+  buildCaseRequest,
+  diagnoseExistingCase,
+  extractCaseFields,
+  extractExistingImages,
+  generateCaseDraft,
+  optimizeCaseDraft,
+  predictCreateTier,
+  refineCaseDraft,
+} from "../caseStudyEngine";
+import {
+  createCaseTraceId,
+  getCases,
+  trackCaseAiEvent,
+} from "../customerCaseStore";
+
+function createEmptyForm() {
+  return {
+    rawMaterial: "",
+    industry: "",
+    anonymityMode: "anonymous",
+    customerDisplayName: "",
+    challenge: "",
+    outcomes: "",
+    productIds: [],
+    autoMatch: false,
+    categories: ["智慧交运"],
+    language: "zh",
+    customTitle: "",
+    productForm: "auto",
+    industryRule: "transport",
+    isProjectCompleted: true,
+    enableWebSearch: true,
+    images: [],
+  };
+}
+
+const QUICK_REFINES = [
+  { label: "精简字数", instruction: "精简字数更利落" },
+  { label: "偏工程专业", instruction: "语气更偏工程专业" },
+  { label: "痛点改表格", instruction: "痛点改用对照表" },
+  { label: "补 2 组 FAQ", instruction: "补充 2 组采购 FAQ" },
+];
+
+export default function CaseAiDialog({
+  open,
+  mode = "create", // 'create' | 'optimize'
+  entrySource = "list",
+  source = null,
+  onClose,
+  onCommit,
+  onApply,
+  onOpenCase,
+}) {
+  const optimize = mode === "optimize";
+
+  // 'idle'（单栏聚焦填单） -> 'generating'（居中简洁进度） -> 'ready'（全宽预览确认）
+  const [phase, setPhase] = useState("idle");
+
+  // 录入表单（新建态）
+  const [form, setForm] = useState(createEmptyForm);
+  const [rawOpen, setRawOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [productQuery, setProductQuery] = useState("");
+  const [productOpen, setProductOpen] = useState(false);
+  const [enabledL2, setEnabledL2] = useState(() =>
+    CASE_SITE_ARCHIVE.fields.map((f) => f.key),
+  );
+
+  const [extra, setExtra] = useState("");
+
+  // 运行与校验状态
+  const [runStep, setRunStep] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [error, setError] = useState("");
+  const [uploadNotice, setUploadNotice] = useState("");
+  const [extracting, setExtracting] = useState(false);
+
+  // 预览与版本状态
+  const [draft, setDraft] = useState(null);
+  const [versions, setVersions] = useState([]);
+  const [activeVersionId, setActiveVersionId] = useState("");
+  const [history, setHistory] = useState([]);
+  const [viewMode, setViewMode] = useState("result"); // 'result' | 'compare'
+  const [phonePreview, setPhonePreview] = useState(false);
+  const [seoOpen, setSeoOpen] = useState(false);
+  const [tagInput, setTagInput] = useState("");
+  const [refineInput, setRefineInput] = useState("");
+  const [refineBusy, setRefineBusy] = useState(false);
+  const [refineNotice, setRefineNotice] = useState("");
+  const [committed, setCommitted] = useState(null);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+
+  const editorRef = useRef(null);
+  const syncedTokenRef = useRef("");
+  const lastGenContextRef = useRef(null);
+  const timersRef = useRef([]);
+  const clockRef = useRef(0);
+  const materialFileRef = useRef(null);
+  const imageFileRef = useRef(null);
+  const refineInputRef = useRef(null);
+  const productBoxRef = useRef(null);
+  const requestCloseRef = useRef(() => {});
+
+  const existingImages = useMemo(
+    () => extractExistingImages(source?.body || ""),
+    [source?.body],
+  );
+  const diagnosis = useMemo(
+    () => (optimize && source ? diagnoseExistingCase(source) : null),
+    [optimize, source],
+  );
+  const predictedTier = useMemo(
+    () => (optimize ? diagnosis?.predictedTier : predictCreateTier(form)),
+    [optimize, diagnosis, form],
+  );
+
+  function clearTimers() {
+    timersRef.current.forEach((id) => window.clearTimeout(id));
+    timersRef.current = [];
+    if (clockRef.current) {
+      window.clearInterval(clockRef.current);
+      clockRef.current = 0;
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return undefined;
+    clearTimers();
+    setPhase("idle");
+    setForm(createEmptyForm());
+    setRawOpen(false);
+    setMoreOpen(false);
+    setProductQuery("");
+    setProductOpen(false);
+    setEnabledL2(CASE_SITE_ARCHIVE.fields.map((f) => f.key));
+    setExtra("");
+    setRunStep(0);
+    setElapsedSec(0);
+    setError("");
+    setUploadNotice("");
+    setExtracting(false);
+    setDraft(null);
+    setVersions([]);
+    setActiveVersionId("");
+    setHistory([]);
+    setViewMode("result");
+    setPhonePreview(false);
+    setSeoOpen(false);
+    setTagInput("");
+    setRefineInput("");
+    setRefineBusy(false);
+    setRefineNotice("");
+    setCommitted(null);
+    setCloseConfirmOpen(false);
+    syncedTokenRef.current = "";
+
+    trackCaseAiEvent("case_ai_entry_click", {
+      mode,
+      entry_source: entrySource,
+      biz_id: source?.id || "",
+    });
+    return () => clearTimers();
+  }, [open, mode, entrySource, source?.id]);
+
+  useEffect(() => {
+    if (!productOpen) return undefined;
+    const onPointer = (event) => {
+      if (!productBoxRef.current?.contains(event.target)) setProductOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    return () => document.removeEventListener("mousedown", onPointer);
+  }, [productOpen]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") requestCloseRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  const isViewingV0 = activeVersionId === "v0";
+
+  useEffect(() => {
+    if (phase !== "ready" || !draft || viewMode === "compare" || !editorRef.current) return;
+    const token = `${draft.traceId}_${activeVersionId}_${draft.body?.length || 0}`;
+    if (syncedTokenRef.current === token) return;
+    editorRef.current.innerHTML = isViewingV0
+      ? draft.originalBody || ""
+      : draft.body || "";
+    syncedTokenRef.current = token;
+  }, [phase, draft, activeVersionId, viewMode, isViewingV0]);
+
+  if (!open) return null;
+
+  function patchForm(patch) {
+    setForm((prev) => ({ ...prev, ...patch }));
+    if (error) setError("");
+  }
+
+  function toggleProduct(id) {
+    setForm((prev) => {
+      const has = prev.productIds.includes(id);
+      if (has) return { ...prev, productIds: prev.productIds.filter((x) => x !== id) };
+      if (prev.productIds.length >= 3) return prev;
+      return { ...prev, productIds: [...prev.productIds, id] };
+    });
+  }
+
+  function matchingProducts() {
+    const keyword = productQuery.trim().toLowerCase();
+    return CASE_PRODUCTS.filter((prod) => {
+      if (form.productIds.includes(prod.id)) return false;
+      return !keyword || prod.name.toLowerCase().includes(keyword);
+    });
+  }
+
+  function toggleL2(key) {
+    setEnabledL2((prev) =>
+      prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key],
+    );
+  }
+
+  function applyDemoPreset(preset) {
+    const presetForm = preset.form || preset.data || {};
+    const next = {
+      ...createEmptyForm(),
+      ...presetForm,
+      images: [],
+    };
+    setForm(next);
+    setRawOpen(Boolean(presetForm.rawMaterial));
+    setError("");
+  }
+
+  function onMaterialFile(file) {
+    if (!file) return;
+    const isTextLike = /\.(txt|md|csv)$/i.test(file.name);
+    const writeMaterial = (text, notice) => {
+      if (optimize) setExtra(text);
+      else patchForm({ rawMaterial: text });
+      setUploadNotice(notice);
+    };
+    if (isTextLike) {
+      const reader = new FileReader();
+      reader.onload = () => writeMaterial(String(reader.result || "").trim(), `已导入「${file.name}」`);
+      reader.readAsText(file, "utf-8");
+    } else {
+      writeMaterial(
+        `从文档「${file.name}」解析：客户推进区域智慧交通数字化建设，完成外场设备接入、数据中心联调与运营人员培训，上线后按期通过验收。`,
+        `已解析「${file.name}」`,
+      );
+    }
+  }
+
+  function onUploadImages(fileList) {
+    const files = Array.from(fileList || []).slice(
+      0,
+      Math.max(0, 4 - form.images.length),
+    );
+    if (!files.length) return;
+    files.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        setForm((prev) => {
+          if (prev.images.length >= 4) return prev;
+          return {
+            ...prev,
+            images: [
+              ...prev.images,
+              {
+                id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                url: String(reader.result || ""),
+                caption: file.name.replace(/\.[^.]+$/, ""),
+              },
+            ],
+          };
+        });
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function validateCreate(input) {
+    if (!input.industry.trim()) return "请填写客户所属行业";
+    if (input.anonymityMode === "public" && !input.customerDisplayName.trim()) {
+      return "实名公开模式需填写已获授权的客户全称";
+    }
+    const coreText = `${input.challenge} ${input.rawMaterial}`.trim();
+    if (coreText.length < 15) return "请简述核心需求与交付内容（至少 15 字）";
+    if (!input.categories || input.categories.length === 0) return "请选择案例分类";
+    return "";
+  }
+
+  function onExtractFields() {
+    const text = form.rawMaterial.trim();
+    if (text.length < 8) {
+      setError("请先粘贴或导入原始资料");
+      return;
+    }
+    setExtracting(true);
+    setError("");
+    window.setTimeout(() => {
+      const extracted = extractCaseFields(text);
+      const patch = {};
+      if (extracted.industry) patch.industry = extracted.industry;
+      if (extracted.anonymityMode) patch.anonymityMode = extracted.anonymityMode;
+      if (extracted.customerDisplayName) patch.customerDisplayName = extracted.customerDisplayName;
+      if (extracted.challenge) patch.challenge = extracted.challenge;
+      if (extracted.outcomes) patch.outcomes = extracted.outcomes;
+      if (extracted.productIds.length) patch.productIds = extracted.productIds.slice(0, 3);
+      if (extracted.categories.length) patch.categories = extracted.categories;
+      if (extracted.language) patch.language = extracted.language;
+      const count = [
+        patch.industry,
+        patch.customerDisplayName,
+        patch.challenge,
+        patch.outcomes,
+        patch.productIds,
+        patch.categories,
+      ].filter((item) => (Array.isArray(item) ? item.length : item)).length;
+      setForm((prev) => ({ ...prev, ...patch }));
+      setExtracting(false);
+      setUploadNotice(count ? `已填入 ${count} 项` : "原文里没识别出可填字段");
+    }, 420);
+  }
+
+  function runGeneration(overrideForm) {
+    const activeForm = overrideForm || form;
+    if (!optimize) {
+      const msg = validateCreate(activeForm);
+      if (msg) {
+        setError(msg);
+        return;
+      }
+    }
+
+    setError("");
+    setRefineNotice("");
+    setCommitted(null);
+    clearTimers();
+    setPhase("generating");
+    setRunStep(0);
+    setElapsedSec(0);
+
+    const traceId = createCaseTraceId();
+    const requestPayload = buildCaseRequest({
+      mode,
+      form: activeForm,
+      source,
+      extra,
+      keepTitle: false,
+      enabledL2Keys: enabledL2,
+    });
+
+    trackCaseAiEvent("case_ai_generate_submit", {
+      trace_id: traceId,
+      mode,
+      tier_predicted: predictedTier,
+      language: activeForm.language,
+      web_search: activeForm.enableWebSearch,
+    });
+
+    const steps = optimize
+      ? [
+          "提取原文事实并锁定原图",
+          "整理原文表述",
+          "重构正文并补齐 SEO 与标签",
+        ]
+      : [
+          "读取单案素材与网站档案",
+          activeForm.enableWebSearch
+            ? "补充行业工况背景并校验合规"
+            : "校验事实与品牌合规规则",
+          "生成正文排版、SEO 与标签",
+        ];
+
+    const startTime = Date.now();
+    clockRef.current = window.setInterval(() => {
+      setElapsedSec(Math.max(1, Math.round((Date.now() - startTime) / 1000)));
+    }, 350);
+
+    const nextTimers = [];
+    steps.forEach((_, idx) => {
+      nextTimers.push(window.setTimeout(() => setRunStep(idx + 1), 300 * (idx + 1)));
+    });
+
+    nextTimers.push(
+      window.setTimeout(() => {
+        clearTimers();
+        const existingTitles = getCases()
+          .filter((item) => !item.bin && item.id !== source?.id)
+          .map((item) => item.name);
+
+        const commonOptions = {
+          enabledL2Keys: enabledL2,
+          existingTitles,
+          traceId,
+        };
+
+        let result;
+        if (optimize) {
+          result = optimizeCaseDraft(
+            source,
+            {
+              extra,
+              keepTitle: false,
+              customTitle: activeForm.customTitle,
+              language: activeForm.language,
+              enableWebSearch: activeForm.enableWebSearch,
+              industryRule: activeForm.industryRule,
+            },
+            commonOptions,
+          );
+          lastGenContextRef.current = {
+            lastInput: {
+              ...activeForm,
+              industry: source?.categories?.[0] || "智慧交通",
+              challenge: `${source?.summary || ""} ${extra}`.trim(),
+            },
+            lastOptions: commonOptions,
+          };
+        } else {
+          result = generateCaseDraft(activeForm, commonOptions);
+          lastGenContextRef.current = {
+            lastInput: activeForm,
+            lastOptions: commonOptions,
+          };
+        }
+
+        const v1 = {
+          id: "v1",
+          label: "V1",
+          title: result.title,
+          summary: result.summary,
+          body: result.body,
+          seoTitle: result.seoTitle,
+          keywords: result.keywords,
+          seoDesc: result.seoDesc,
+          tags: [...(result.tags || [])],
+          note: optimize ? "一键优化版" : "首次生成版",
+        };
+
+        const initVersions = optimize
+          ? [
+              {
+                id: "v0",
+                label: "V0 原文",
+                title: source?.name || "",
+                summary: source?.summary || "",
+                body: source?.body || "",
+                seoTitle: source?.seoTitle || "",
+                keywords: source?.keywords || "",
+                seoDesc: source?.seoDesc || "",
+                tags: [...(source?.tags || [])],
+                note: "优化前原文",
+              },
+              v1,
+            ]
+          : [v1];
+
+        setDraft({
+          ...result,
+          originalTitle: result.originalTitle || source?.name || "",
+          originalSummary: result.originalSummary || source?.summary || "",
+          originalBody: result.originalBody || source?.body || "",
+          requestPayload,
+        });
+        setVersions(initVersions);
+        setActiveVersionId("v1");
+        setHistory([]);
+        setViewMode("result");
+        setSeoOpen(false);
+        setPhase("ready");
+
+        trackCaseAiEvent("case_ai_generate_success", {
+          trace_id: traceId,
+          mode,
+          tier: result.tier,
+          retained_images: result.quality.retainedImageCount,
+          compliance_removed: result.quality.removedComplianceCount || 0,
+        });
+      }, 300 * steps.length + 220),
+    );
+    timersRef.current = nextTimers;
+  }
+
+  function snapshotCurrent() {
+    if (!draft) return null;
+    const latestBody = isViewingV0
+      ? draft.body
+      : editorRef.current?.innerHTML || draft.body;
+    return {
+      title: draft.title,
+      summary: draft.summary,
+      body: latestBody,
+      seoTitle: draft.seoTitle,
+      keywords: draft.keywords,
+      seoDesc: draft.seoDesc,
+      tags: [...(draft.tags || [])],
+      activeVersionId,
+    };
+  }
+
+  function handleSelectVersion(version) {
+    if (!draft) return;
+    if (version.id === "v0") {
+      setActiveVersionId("v0");
+      setViewMode("result");
+      return;
+    }
+    syncedTokenRef.current = "";
+    setDraft((prev) => ({
+      ...prev,
+      title: version.title,
+      summary: version.summary,
+      body: version.body,
+      seoTitle: version.seoTitle,
+      keywords: version.keywords,
+      seoDesc: version.seoDesc,
+      tags: [...(version.tags || [])],
+    }));
+    setActiveVersionId(version.id);
+    setRefineNotice(`已切换至 ${version.label}`);
+  }
+
+  function fillRefineInput(instruction) {
+    const text = String(instruction || "").trim();
+    if (!text) return;
+    setRefineInput((prev) => {
+      const current = prev.trim();
+      if (!current) return text;
+      if (current.split(/[；;]/).map((part) => part.trim()).includes(text)) return prev;
+      return `${current}；${text}`;
+    });
+    window.setTimeout(() => refineInputRef.current?.focus(), 0);
+  }
+
+  function handleQuickRefine(instruction) {
+    const text = String(instruction || refineInput).trim();
+    if (!text || !draft || refineBusy) return;
+    const snap = snapshotCurrent();
+    if (snap) setHistory((prev) => [...prev, snap].slice(-8));
+
+    setRefineBusy(true);
+    setRefineNotice("");
+    const baseDraft = {
+      ...draft,
+      body: isViewingV0 ? draft.body : editorRef.current?.innerHTML || draft.body,
+    };
+
+    window.setTimeout(() => {
+      const refined = refineCaseDraft(baseDraft, text, {
+        language: form.language,
+        lastInput: lastGenContextRef.current?.lastInput,
+        lastOptions: lastGenContextRef.current?.lastOptions,
+      });
+      const aiCount = versions.filter((v) => v.id !== "v0").length;
+      const nextLabel = `V1.${aiCount}`;
+      const nextId = `v1_${aiCount}`;
+      const nextVer = {
+        id: nextId,
+        label: nextLabel,
+        title: refined.title,
+        summary: refined.summary,
+        body: refined.body,
+        seoTitle: refined.seoTitle,
+        keywords: refined.keywords,
+        seoDesc: refined.seoDesc,
+        tags: [...(refined.tags || [])],
+        note: refined.refineNote,
+      };
+      syncedTokenRef.current = "";
+      setDraft(refined);
+      setVersions((prev) => [...prev, nextVer]);
+      setActiveVersionId(nextId);
+      setViewMode("result");
+      setRefineInput("");
+      setRefineBusy(false);
+      setRefineNotice(`${nextLabel} · ${refined.refineNote}`);
+      trackCaseAiEvent("case_ai_quick_refine", {
+        trace_id: draft.traceId,
+        instruction: text,
+        version: nextLabel,
+      });
+    }, 280);
+  }
+
+  function handleUndo() {
+    if (!history.length || !draft) return;
+    const prevSnap = history[history.length - 1];
+    setHistory((list) => list.slice(0, -1));
+    syncedTokenRef.current = "";
+    setDraft((prev) => ({
+      ...prev,
+      title: prevSnap.title,
+      summary: prevSnap.summary,
+      body: prevSnap.body,
+      seoTitle: prevSnap.seoTitle,
+      keywords: prevSnap.keywords,
+      seoDesc: prevSnap.seoDesc,
+      tags: [...prevSnap.tags],
+    }));
+    setActiveVersionId(prevSnap.activeVersionId || "v1");
+    setRefineNotice("已撤销上一版");
+  }
+
+  function buildCommitPayload(status) {
+    if (!draft) return null;
+    const latestBody = isViewingV0
+      ? draft.body
+      : editorRef.current?.innerHTML || draft.body;
+    const cleanTitle = draft.title.trim() || "未命名客户案例";
+    return {
+      title: cleanTitle,
+      name: cleanTitle,
+      summary: draft.summary.trim(),
+      body: latestBody,
+      categories: draft.categories?.length ? draft.categories : ["智慧交运"],
+      seoTitle: draft.seoTitle || "",
+      keywords: draft.keywords || "",
+      seoDesc: draft.seoDesc || "",
+      tags: draft.tags || [],
+      cover: draft.cover || source?.cover || "",
+      status,
+      aiTag: optimize ? "AI优化" : "AI生成",
+      traceId: draft.traceId,
+    };
+  }
+
+  function handleCommit(status) {
+    const payload = buildCommitPayload(status);
+    if (!payload) return;
+    const saved = onCommit?.(payload, status);
+    const eventName =
+      status === "published" ? "case_ai_save_publish" : "case_ai_save_draft";
+    trackCaseAiEvent(eventName, {
+      trace_id: draft.traceId,
+      mode,
+      tier: draft.tier,
+      saved_id: saved?.id || source?.id || "",
+    });
+    setCommitted({ status, savedId: saved?.id || source?.id || "" });
+  }
+
+  function handleApplyToEditor() {
+    const payload = buildCommitPayload("applied");
+    if (!payload) return;
+    if (onApply) {
+      onApply(payload);
+    } else {
+      onCommit?.(payload, "applied");
+    }
+    trackCaseAiEvent("case_ai_apply_editor", {
+      trace_id: draft.traceId,
+      biz_id: source?.id || "",
+    });
+    setCommitted({ status: "applied", savedId: source?.id || "" });
+  }
+
+  function handleContinueNext() {
+    setPhase("idle");
+    setForm(createEmptyForm());
+    setRawOpen(false);
+    setMoreOpen(false);
+    setProductQuery("");
+    setProductOpen(false);
+    setDraft(null);
+    setVersions([]);
+    setHistory([]);
+    setCommitted(null);
+    setRefineNotice("");
+  }
+
+  function addTag() {
+    const t = tagInput.trim();
+    if (!t || !draft) return;
+    if ((draft.tags || []).includes(t)) {
+      setTagInput("");
+      return;
+    }
+    setDraft({ ...draft, tags: [...(draft.tags || []), t] });
+    setTagInput("");
+  }
+
+  function removeTag(tag) {
+    if (!draft) return;
+    setDraft({ ...draft, tags: (draft.tags || []).filter((item) => item !== tag) });
+  }
+
+  function hasUnsavedInput() {
+    if (optimize) {
+      return (
+        extra.trim().length > 0 ||
+        form.customTitle.trim().length > 0 ||
+        !form.enableWebSearch ||
+        enabledL2.length !== CASE_SITE_ARCHIVE.fields.length
+      );
+    }
+    const baseline = createEmptyForm();
+    return Boolean(
+      form.rawMaterial.trim() ||
+        form.industry.trim() ||
+        form.customerDisplayName.trim() ||
+        form.challenge.trim() ||
+        form.outcomes.trim() ||
+        form.customTitle.trim() ||
+        form.productIds.length ||
+        form.images.length ||
+        form.anonymityMode !== baseline.anonymityMode ||
+        form.language !== baseline.language ||
+        form.enableWebSearch !== baseline.enableWebSearch ||
+        form.categories.join("|") !== baseline.categories.join("|") ||
+        enabledL2.length !== CASE_SITE_ARCHIVE.fields.length,
+    );
+  }
+
+  function requestClose() {
+    if (closeConfirmOpen) {
+      setCloseConfirmOpen(false);
+      return;
+    }
+    const unsaved = !committed && (phase === "ready" || phase === "generating" || hasUnsavedInput());
+    if (unsaved) {
+      setCloseConfirmOpen(true);
+      return;
+    }
+    onClose?.();
+  }
+
+  function confirmAbandonClose() {
+    clearTimers();
+    setCloseConfirmOpen(false);
+    onClose?.();
+  }
+
+  requestCloseRef.current = requestClose;
+
+  const genSteps = optimize
+    ? [
+        "提取原文事实并锁定原图",
+        "整理原文表述",
+        "重构正文并补齐 SEO 与标签",
+      ]
+    : [
+        "读取单案素材与网站档案",
+        form.enableWebSearch
+          ? "补充行业工况背景并校验合规"
+          : "校验事实与品牌合规规则",
+        "生成正文排版、SEO 与标签",
+      ];
+
+  const modalSizeClass =
+    phase === "ready"
+      ? "is-wide"
+      : phase === "generating"
+        ? "is-narrow"
+        : optimize
+          ? "is-opt-form"
+          : "is-form";
+
+  const dialogNode = (
+    <div
+      className="ccw-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ccw-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) requestClose();
+      }}
+    >
+      <div className={`ccw-modal ${modalSizeClass}`}>
+        {/* 极简顶栏 */}
+        <header className="ccw-head">
+          <div className="ccw-head-left">
+            {phase === "ready" ? (
+              <button
+                type="button"
+                className="ccw-back-btn"
+                onClick={() => {
+                  setCommitted(null);
+                  setPhase("idle");
+                }}
+              >
+                返回修改素材并重新生成
+              </button>
+            ) : (
+              <span className="ccw-mark" aria-hidden="true">
+                <i />
+                <i />
+              </span>
+            )}
+            <h2 id="ccw-title" className="ccw-title">
+              {phase === "ready"
+                ? optimize
+                  ? "优化预览"
+                  : "案例预览"
+                : optimize
+                  ? "客户案例一键优化"
+                  : "AI 生成客户案例"}
+            </h2>
+            {phase === "idle" && entrySource === "ai_ready" && (
+              <span className="ccw-badge">AI Ready 补案</span>
+            )}
+            {phase === "ready" && draft && (
+              <>
+                <div className="ccw-ver-group" role="tablist" aria-label="版本切换">
+                  {versions.map((ver) => (
+                    <button
+                      key={ver.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeVersionId === ver.id}
+                      className={`ccw-ver-pill${activeVersionId === ver.id ? " is-on" : ""}`}
+                      title={ver.note}
+                      onClick={() => handleSelectVersion(ver)}
+                    >
+                      {ver.label}
+                    </button>
+                  ))}
+                </div>
+                <span
+                  className={`ccw-tier-pill${draft.tier === "A_FULL_SIX_ELEMENTS" ? " is-a" : ""}`}
+                >
+                  {draft.tier === "A_FULL_SIX_ELEMENTS" ? "A 档六要素" : "B 档极简稿"}
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="ccw-head-right">
+            {phase === "idle" && !optimize && (
+              <div className="ccw-demo-links">
+                {CASE_DEMO_PRESETS.map((preset, idx) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="ccw-ghost-btn"
+                    title={preset.label}
+                    onClick={() => applyDemoPreset(preset)}
+                  >
+                    {idx === 0 ? "完整示例" : "极简示例"}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {phase === "ready" && (
+              <>
+                {optimize && (
+                  <div className="ccw-seg">
+                    <button
+                      type="button"
+                      className={viewMode === "result" ? "is-on" : ""}
+                      onClick={() => setViewMode("result")}
+                    >
+                      优化后
+                    </button>
+                    <button
+                      type="button"
+                      className={viewMode === "compare" ? "is-on" : ""}
+                      onClick={() => setViewMode("compare")}
+                    >
+                      原文对照
+                    </button>
+                  </div>
+                )}
+                {viewMode !== "compare" && (
+                  <div className="ccw-seg">
+                    <button
+                      type="button"
+                      className={!phonePreview ? "is-on" : ""}
+                      onClick={() => setPhonePreview(false)}
+                    >
+                      PC
+                    </button>
+                    <button
+                      type="button"
+                      className={phonePreview ? "is-on" : ""}
+                      onClick={() => setPhonePreview(true)}
+                    >
+                      手机
+                    </button>
+                  </div>
+                )}
+                {history.length > 0 && (
+                  <button type="button" className="ccw-ghost-btn" onClick={handleUndo}>
+                    撤销
+                  </button>
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              className="ccw-close"
+              aria-label="关闭窗口"
+              onClick={requestClose}
+            >
+              ×
+            </button>
+          </div>
+        </header>
+
+        {/* ================= STAGE 1：单栏聚焦填单 / 优化配置 ================= */}
+        {phase === "idle" && (
+          <>
+            <div className="ccw-form-body">
+              {optimize ? (
+                <div className="ccw-form-stack">
+                  <div className="ccw-stat-strip">
+                    <div className="ccw-stat-cell">
+                      <span className="ccw-stat-k">正文</span>
+                      <strong className="ccw-stat-v">{diagnosis?.wordCount || 0} 字</strong>
+                    </div>
+                    <div className="ccw-stat-cell">
+                      <span className="ccw-stat-k">原图</span>
+                      <strong className="ccw-stat-v">{existingImages.length} 张</strong>
+                    </div>
+                    <div className="ccw-stat-cell">
+                      <span className="ccw-stat-k">分类</span>
+                      <strong className="ccw-stat-v">{source?.categories?.[0] || "未分类"}</strong>
+                    </div>
+                  </div>
+
+                  <div className="ccw-field">
+                    <div className="ccw-label-row">
+                      <span className="ccw-label">补充资料</span>
+                      <span className="ccw-label-side">
+                        {uploadNotice && <span className="ccw-ok-mini">{uploadNotice}</span>}
+                        {rawOpen ? (
+                          <button type="button" className="ccw-link-btn" onClick={() => setRawOpen(false)}>
+                            收起
+                          </button>
+                        ) : (
+                          <span className="ccw-opt-tag">选填</span>
+                        )}
+                      </span>
+                    </div>
+                    {rawOpen ? (
+                      <div className="ccw-raw-box">
+                        <textarea
+                          className="ccw-textarea"
+                          rows={3}
+                          value={extra}
+                          placeholder="粘贴补充材料"
+                          onChange={(e) => setExtra(e.target.value)}
+                        />
+                        <div className="ccw-raw-foot">
+                          <button
+                            type="button"
+                            className="ccw-link-btn"
+                            onClick={() => materialFileRef.current?.click()}
+                          >
+                            上传 Word / PDF / TXT
+                          </button>
+                          <input
+                            ref={materialFileRef}
+                            type="file"
+                            accept=".txt,.md,.csv,.doc,.docx,.pdf"
+                            hidden
+                            onChange={(e) => {
+                              onMaterialFile(e.target.files?.[0]);
+                              e.target.value = "";
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <button type="button" className="ccw-source-slot" onClick={() => setRawOpen(true)}>
+                        {extra.trim() ? (
+                          <span className="ccw-source-preview">{extra.replace(/\s+/g, " ").trim()}</span>
+                        ) : (
+                          <span className="ccw-source-empty">+ 粘贴或导入</span>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="ccw-form-stack">
+                  <div className="ccw-field">
+                    <div className="ccw-label-row">
+                      <span className="ccw-label">原始资料</span>
+                      <span className="ccw-label-side">
+                        {uploadNotice && <span className="ccw-ok-mini">{uploadNotice}</span>}
+                        {rawOpen ? (
+                          <button
+                            type="button"
+                            className="ccw-link-btn"
+                            onClick={() => setRawOpen(false)}
+                          >
+                            收起
+                          </button>
+                        ) : (
+                          <span className="ccw-opt-tag">选填</span>
+                        )}
+                      </span>
+                    </div>
+                    {rawOpen ? (
+                      <div className="ccw-raw-box">
+                        <textarea
+                          className="ccw-textarea"
+                          rows={3}
+                          value={form.rawMaterial}
+                          placeholder="粘贴微信聊天、合同摘要或项目说明"
+                          onChange={(e) => patchForm({ rawMaterial: e.target.value })}
+                        />
+                        <div className="ccw-raw-foot">
+                          <button
+                            type="button"
+                            className="ccw-link-btn"
+                            onClick={() => materialFileRef.current?.click()}
+                          >
+                            上传 Word / PDF / TXT
+                          </button>
+                          <button
+                            type="button"
+                            className="ccw-extract-btn"
+                            disabled={extracting || !form.rawMaterial.trim()}
+                            onClick={onExtractFields}
+                          >
+                            {extracting ? "提取中" : "AI 提取并填入下方"}
+                          </button>
+                          <input
+                            ref={materialFileRef}
+                            type="file"
+                            accept=".txt,.md,.csv,.doc,.docx,.pdf"
+                            hidden
+                            onChange={(e) => {
+                              onMaterialFile(e.target.files?.[0]);
+                              e.target.value = "";
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ccw-source-slot"
+                        onClick={() => setRawOpen(true)}
+                      >
+                        {form.rawMaterial.trim() ? (
+                          <span className="ccw-source-preview">
+                            {form.rawMaterial.replace(/\s+/g, " ").trim()}
+                          </span>
+                        ) : (
+                          <span className="ccw-source-empty">+ 粘贴或导入</span>
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="ccw-field">
+                    <label className="ccw-label" htmlFor="ccw-industry">
+                      <span className="ccw-req">*</span>客户所属行业
+                    </label>
+                    <input
+                      id="ccw-industry"
+                      className="ccw-input"
+                      value={form.industry}
+                      placeholder="如：货运通道治超 / 市政水务"
+                      onChange={(e) => patchForm({ industry: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="ccw-field">
+                    <div className="ccw-label-row">
+                      <label className="ccw-label" htmlFor="ccw-client-name">
+                        {form.anonymityMode === "public" && <span className="ccw-req">*</span>}
+                        客户展示方式
+                      </label>
+                      <div className="ccw-mode-switch" role="radiogroup" aria-label="客户展示方式">
+                        {[
+                          { value: "anonymous", label: "匿名脱敏" },
+                          { value: "public", label: "实名公开" },
+                        ].map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={form.anonymityMode === opt.value}
+                            className={form.anonymityMode === opt.value ? "is-on" : ""}
+                            onClick={() => patchForm({ anonymityMode: opt.value })}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      id="ccw-client-name"
+                      className={`ccw-input${error.includes("客户全称") ? " is-invalid" : ""}`}
+                      value={form.customerDisplayName}
+                      aria-label={form.anonymityMode === "public" ? "客户全称" : "脱敏称谓"}
+                      aria-required={form.anonymityMode === "public"}
+                      placeholder={
+                        form.anonymityMode === "public"
+                          ? "客户全称或项目名称，需已获公开展示授权"
+                          : "如：华北某煤炭大县交通运输执法部门，留空自动生成"
+                      }
+                      onChange={(e) => patchForm({ customerDisplayName: e.target.value })}
+                    />
+                  </div>
+
+                  {/* 第三行：核心需求与交付内容 */}
+                  <div className="ccw-field">
+                    <label className="ccw-label" htmlFor="ccw-challenge">
+                      <span className="ccw-req">*</span>核心需求与交付内容
+                    </label>
+                    <textarea
+                      id="ccw-challenge"
+                      className="ccw-textarea"
+                      rows={3}
+                      value={form.challenge}
+                      placeholder="客户面临什么难题，我们交付了哪些产品/方案与关键节点"
+                      onChange={(e) => patchForm({ challenge: e.target.value })}
+                    />
+                  </div>
+
+                  {/* 交付成果紧接核心需求 */}
+                  <div className="ccw-field">
+                    <div className="ccw-label-row">
+                      <label className="ccw-label" htmlFor="ccw-outcomes">
+                        交付成果 / 量化指标 / 客户原话
+                      </label>
+                      <span className="ccw-opt-tag">选填</span>
+                    </div>
+                    <textarea
+                      id="ccw-outcomes"
+                      className="ccw-textarea"
+                      rows={2}
+                      value={form.outcomes}
+                      placeholder="如：接入 12 处站点、90 天验收；“夜班核验省力很多”（无数据请留空）"
+                      onChange={(e) => patchForm({ outcomes: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="ccw-field">
+                    <div className="ccw-label-row">
+                      <label className="ccw-label" htmlFor="ccw-product">
+                        关联本站产品
+                      </label>
+                      <span className="ccw-opt-tag">
+                        {form.productIds.length
+                          ? `已选 ${form.productIds.length}/3`
+                          : "不选则不匹配产品"}
+                      </span>
+                    </div>
+                    <div className="ccw-combo" ref={productBoxRef}>
+                      <input
+                        id="ccw-product"
+                        className="ccw-input"
+                        value={productQuery}
+                        disabled={form.productIds.length >= 3}
+                        placeholder={form.productIds.length >= 3 ? "已选 3 个" : "搜索产品名称"}
+                        onFocus={() => {
+                          if (form.productIds.length < 3) setProductOpen(true);
+                        }}
+                        onChange={(e) => {
+                          setProductQuery(e.target.value);
+                          setProductOpen(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.stopPropagation();
+                            setProductOpen(false);
+                            return;
+                          }
+                          if (e.key !== "Enter" || !productOpen) return;
+                          const first = matchingProducts()[0];
+                          if (!first) return;
+                          e.preventDefault();
+                          toggleProduct(first.id);
+                          setProductQuery("");
+                          if (form.productIds.length >= 2) setProductOpen(false);
+                        }}
+                      />
+                      {productOpen && form.productIds.length < 3 && (
+                        <div className="ccw-combo-list" role="listbox">
+                          {matchingProducts().length === 0 ? (
+                            <div className="ccw-combo-empty">没有匹配的产品</div>
+                          ) : (
+                            matchingProducts().map((prod) => (
+                              <button
+                                key={prod.id}
+                                type="button"
+                                role="option"
+                                className="ccw-combo-option"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => {
+                                  toggleProduct(prod.id);
+                                  setProductQuery("");
+                                  if (form.productIds.length >= 2) setProductOpen(false);
+                                }}
+                              >
+                                {prod.name}
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    {form.productIds.length > 0 && (
+                      <div className="ccw-picked">
+                        {CASE_PRODUCTS.filter((prod) => form.productIds.includes(prod.id)).map((prod) => (
+                          <span key={prod.id} className="ccw-picked-chip">
+                            {prod.name}
+                            <button
+                              type="button"
+                              aria-label={`移除${prod.name}`}
+                              onClick={() => toggleProduct(prod.id)}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="ccw-field">
+                    <label className="ccw-label" htmlFor="ccw-cat">
+                      <span className="ccw-req">*</span>案例分类
+                    </label>
+                    <select
+                      id="ccw-cat"
+                      className="ccw-select"
+                      value={form.categories[0] || "智慧交运"}
+                      onChange={(e) => patchForm({ categories: [e.target.value] })}
+                    >
+                      {CASE_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="ccw-field">
+                    <div className="ccw-label-row">
+                      <span className="ccw-label">项目实拍图</span>
+                      <button
+                        type="button"
+                        className="ccw-link-btn"
+                        disabled={form.images.length >= 4}
+                        onClick={() => imageFileRef.current?.click()}
+                      >
+                        + 上传图片（{form.images.length}/4）
+                      </button>
+                      <input
+                        ref={imageFileRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        hidden
+                        onChange={(e) => {
+                          onUploadImages(e.target.files);
+                          e.target.value = "";
+                        }}
+                      />
+                    </div>
+                    {form.images.length > 0 && (
+                      <div className="ccw-img-grid">
+                        {form.images.map((img) => (
+                          <div key={img.id} className="ccw-img-card">
+                            <img src={img.url} alt={img.caption || "现场实拍"} />
+                            <input
+                              className="ccw-img-cap"
+                              value={img.caption}
+                              placeholder="图注"
+                              onChange={(e) =>
+                                patchForm({
+                                  images: form.images.map((x) =>
+                                    x.id === img.id ? { ...x, caption: e.target.value } : x,
+                                  ),
+                                })
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="ccw-img-del"
+                              aria-label="删除图片"
+                              onClick={() =>
+                                patchForm({
+                                  images: form.images.filter((x) => x.id !== img.id),
+                                })
+                              }
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 折叠：更多设置（默认收起，保持主界面极其干净） */}
+              <div className="ccw-more-wrap">
+                <button
+                  type="button"
+                  className="ccw-more-toggle"
+                  onClick={() => setMoreOpen((v) => !v)}
+                >
+                  <span>更多设置</span>
+                  <span className="ccw-more-meta">
+                    档案 {enabledL2.length}/{CASE_SITE_ARCHIVE.fields.length} · {form.enableWebSearch ? "联网开" : "仅内源"}
+                    {moreOpen ? " ▴" : " ▾"}
+                  </span>
+                </button>
+
+                {moreOpen && (
+                  <div className="ccw-more-panel">
+                    <div className="ccw-field">
+                      <div className="ccw-label-row">
+                        <label className="ccw-label" htmlFor="ccw-custom-title">
+                          案例名称
+                        </label>
+                        <span className="ccw-opt-tag">选填</span>
+                      </div>
+                      <input
+                        id="ccw-custom-title"
+                        className="ccw-input"
+                        value={form.customTitle}
+                        placeholder="留空自动生成"
+                        onChange={(e) => patchForm({ customTitle: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="ccw-field">
+                      <span className="ccw-label">引用网站档案</span>
+                      <div className="ccw-chip-grid">
+                        {CASE_SITE_ARCHIVE.fields.map((f) => {
+                          const on = enabledL2.includes(f.key);
+                          return (
+                            <button
+                              key={f.key}
+                              type="button"
+                              className={`ccw-toggle-chip is-sm${on ? " is-on" : ""}`}
+                              title={f.value}
+                              onClick={() => toggleL2(f.key)}
+                            >
+                              {on ? "✓ " : ""}
+                              {f.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <label className="ccw-check-box">
+                      <input
+                        type="checkbox"
+                        checked={form.enableWebSearch}
+                        onChange={(e) =>
+                          patchForm({ enableWebSearch: e.target.checked })
+                        }
+                      />
+                      <span>允许联网补充行业工况背景</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <footer className="ccw-form-foot">
+              <div className="ccw-foot-left">
+                {error && <span className="ccw-error-inline">{error}</span>}
+              </div>
+              <div className="ccw-foot-actions">
+                <button type="button" className="ccw-btn" onClick={requestClose}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="ccw-btn is-primary"
+                  onClick={() => runGeneration()}
+                >
+                  {optimize ? "开始一键优化" : "生成案例预览"}
+                </button>
+              </div>
+            </footer>
+          </>
+        )}
+
+        {/* ================= STAGE 2：居中简洁生成进度 ================= */}
+        {phase === "generating" && (
+          <div className="ccw-gen-body">
+            <div className="ccw-gen-head">
+              <span className="ccw-spinner" aria-hidden="true" />
+              <strong>{optimize ? "正在优化案例" : "正在生成案例"}</strong>
+              <span className="ccw-gen-sec">{elapsedSec}s</span>
+            </div>
+            <ol className="ccw-gen-steps">
+              {genSteps.map((stepText, idx) => {
+                const done = runStep > idx;
+                const active = runStep === idx;
+                return (
+                  <li
+                    key={stepText}
+                    className={done ? "is-done" : active ? "is-active" : ""}
+                  >
+                    <span className="ccw-step-dot">{done ? "✓" : idx + 1}</span>
+                    <span>{stepText}</span>
+                  </li>
+                );
+              })}
+            </ol>
+            <button
+              type="button"
+              className="ccw-btn"
+              onClick={() => {
+                clearTimers();
+                setPhase("idle");
+              }}
+            >
+              取消
+            </button>
+          </div>
+        )}
+
+        {/* ================= STAGE 3：聚焦预览与确认落库 ================= */}
+        {phase === "ready" && draft && (
+          <>
+            {committed && (
+              <div className={`ccw-done-banner is-${committed.status}`}>
+                <div className="ccw-done-text">
+                  <strong>
+                    {committed.status === "published"
+                      ? "已发布上线"
+                      : committed.status === "applied"
+                        ? "已回填至当前编辑页"
+                        : "已保存为草稿"}
+                  </strong>
+                  <span>
+                    {committed.status === "published"
+                      ? "已同步计入 AI Ready「真实客户案例」"
+                      : committed.status === "applied"
+                        ? "核对后点击页面底部【保存】即可生效"
+                        : "草稿暂不对外展示，发布后计入 AI Ready"}
+                  </span>
+                </div>
+                <div className="ccw-done-actions">
+                  {!optimize && committed.savedId && onOpenCase && (
+                    <button
+                      type="button"
+                      className="ccw-btn is-sm"
+                      onClick={() => {
+                        onClose?.();
+                        onOpenCase(committed.savedId);
+                      }}
+                    >
+                      去编辑
+                    </button>
+                  )}
+                  {!optimize && (
+                    <button
+                      type="button"
+                      className="ccw-btn is-sm"
+                      onClick={handleContinueNext}
+                    >
+                      继续生成下一篇
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ccw-btn is-sm is-primary"
+                    onClick={onClose}
+                  >
+                    完成
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="ccw-ready-split">
+              {/* 主画布：所见即所得预览 / 对照 */}
+              <div className="ccw-paper-scroll">
+                {refineNotice && (
+                  <div className="ccw-inline-toast">{refineNotice}</div>
+                )}
+
+                {optimize && viewMode === "compare" ? (
+                  <div className="ccw-compare-grid">
+                    <div className="ccw-compare-col">
+                      <div className="ccw-compare-head">优化前原文</div>
+                      <div className="ccw-preview-field">
+                        <span>案例名称</span>
+                        <div className="ccw-compare-value">{draft.originalTitle || "—"}</div>
+                      </div>
+                      <div className="ccw-preview-field">
+                        <span>案例描述</span>
+                        <div className="ccw-compare-value">{draft.originalSummary || "—"}</div>
+                      </div>
+                      <div className="ccw-preview-field">
+                        <span>案例介绍</span>
+                        <div
+                          className="ccw-html-preview"
+                          dangerouslySetInnerHTML={{
+                            __html: draft.originalBody || "<p>—</p>",
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="ccw-compare-col is-ai">
+                      <div className="ccw-compare-head is-ai">优化后</div>
+                      <div className="ccw-preview-field">
+                        <span>案例名称</span>
+                        <div className="ccw-compare-value">{draft.title || "—"}</div>
+                      </div>
+                      <div className="ccw-preview-field">
+                        <span>案例描述</span>
+                        <div className="ccw-compare-value">{draft.summary || "—"}</div>
+                      </div>
+                      <div className="ccw-preview-field">
+                        <span>案例介绍</span>
+                        <div
+                          className="ccw-html-preview"
+                          dangerouslySetInnerHTML={{ __html: draft.body || "<p>—</p>" }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className={`ccw-paper${phonePreview ? " is-phone" : ""}`}>
+                    <label className="ccw-preview-field">
+                      <span>案例名称</span>
+                      <input
+                        className="ccw-input"
+                        value={isViewingV0 ? draft.originalTitle || "" : draft.title}
+                        disabled={isViewingV0}
+                        onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                      />
+                    </label>
+                    <label className="ccw-preview-field">
+                      <span>案例描述</span>
+                      <textarea
+                        className="ccw-textarea"
+                        rows={3}
+                        value={isViewingV0 ? draft.originalSummary || "" : draft.summary}
+                        disabled={isViewingV0}
+                        onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
+                      />
+                    </label>
+                    <div className="ccw-preview-field">
+                      <span>案例介绍</span>
+                      <div
+                        ref={editorRef}
+                        className="ccw-html-editor"
+                        contentEditable={!isViewingV0}
+                        suppressContentEditableWarning
+                      />
+                    </div>
+
+                    {/* 折叠 SEO 与标签 */}
+                    <div className="ccw-seo-box">
+                      <button
+                        type="button"
+                        className="ccw-seo-toggle"
+                        onClick={() => setSeoOpen((v) => !v)}
+                      >
+                        <span>
+                          <strong>SEO 与标签</strong>
+                          <small>
+                            关键词{" "}
+                            {draft.keywords
+                              ? draft.keywords.split(/[，,]/).filter(Boolean).length
+                              : 0}{" "}
+                            · 标签 {(draft.tags || []).length}
+                          </small>
+                        </span>
+                        <span>{seoOpen ? "收起 ▴" : "编辑 ▾"}</span>
+                      </button>
+                      {seoOpen && (
+                        <div className="ccw-seo-fields">
+                          <div className="ccw-grid-2">
+                            <label className="ccw-seo-field">
+                              <span>SEO 标题</span>
+                              <input
+                                className="ccw-input"
+                                value={draft.seoTitle || ""}
+                                disabled={isViewingV0}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, seoTitle: e.target.value })
+                                }
+                              />
+                            </label>
+                            <label className="ccw-seo-field">
+                              <span>SEO 关键词</span>
+                              <input
+                                className="ccw-input"
+                                value={draft.keywords || ""}
+                                disabled={isViewingV0}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, keywords: e.target.value })
+                                }
+                              />
+                            </label>
+                          </div>
+                          <label className="ccw-seo-field">
+                            <span>SEO 描述</span>
+                            <textarea
+                              className="ccw-textarea"
+                              rows={2}
+                              value={draft.seoDesc || ""}
+                              disabled={isViewingV0}
+                              onChange={(e) =>
+                                setDraft({ ...draft, seoDesc: e.target.value })
+                              }
+                            />
+                          </label>
+                          <div className="ccw-tags-row">
+                            {(draft.tags || []).map((t) => (
+                              <span key={t} className="ccw-tag-chip">
+                                {t}
+                                {!isViewingV0 && (
+                                  <button
+                                    type="button"
+                                    aria-label={`删除标签 ${t}`}
+                                    onClick={() => removeTag(t)}
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                            {!isViewingV0 && (
+                              <input
+                                className="ccw-tag-add"
+                                value={tagInput}
+                                placeholder="+ 标签回车"
+                                onChange={(e) => setTagInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    addTag();
+                                  }
+                                }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 底部：微调 + 确认落库 */}
+            <footer className="ccw-ready-foot">
+              <div className="ccw-refine-row">
+                <div className="ccw-refine-chips">
+                  {QUICK_REFINES.map((item) => {
+                    const picked = refineInput
+                      .split(/[；;]/)
+                      .map((part) => part.trim())
+                      .includes(item.label);
+                    return (
+                      <button
+                        key={item.label}
+                        type="button"
+                        className={`ccw-chip-btn${picked ? " is-on" : ""}`}
+                        disabled={refineBusy || isViewingV0}
+                        onClick={() => fillRefineInput(item.label)}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <form
+                  className="ccw-refine-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleQuickRefine(refineInput);
+                  }}
+                >
+                  <input
+                    ref={refineInputRef}
+                    className="ccw-refine-input"
+                    value={refineInput}
+                    disabled={refineBusy || isViewingV0}
+                    placeholder="输入微调要求（如：突出 90 天验收）"
+                    onChange={(e) => setRefineInput(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="ccw-btn is-sm"
+                    disabled={refineBusy || isViewingV0 || !refineInput.trim()}
+                  >
+                    {refineBusy ? "…" : "微调"}
+                  </button>
+                </form>
+              </div>
+
+              <div className="ccw-commit-row">
+                <div className="ccw-foot-actions">
+                  {optimize ? (
+                    <>
+                      <button
+                        type="button"
+                        className="ccw-btn"
+                        onClick={() => handleCommit("draft")}
+                      >
+                        仅保存为草稿
+                      </button>
+                      <button
+                        type="button"
+                        className="ccw-btn is-primary"
+                        onClick={handleApplyToEditor}
+                      >
+                        应用到当前编辑页
+                      </button>
+                      <button
+                        type="button"
+                        className="ccw-btn is-accent"
+                        onClick={() => handleCommit("published")}
+                      >
+                        保存并发布
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="ccw-btn"
+                        onClick={() => handleCommit("draft")}
+                      >
+                        仅保存为草稿
+                      </button>
+                      <button
+                        type="button"
+                        className="ccw-btn is-primary"
+                        onClick={() => handleCommit("published")}
+                      >
+                        保存并发布
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </footer>
+          </>
+        )}
+      </div>
+
+      {closeConfirmOpen && (
+        <div
+          className="ccw-confirm-mask"
+          onClick={() => setCloseConfirmOpen(false)}
+        >
+          <div
+            className="ccw-confirm"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="ccw-close-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="ccw-close-title">退出后未保存内容将丢失</h3>
+            <p>当前案例还没有保存。退出后，本次填写和生成的内容都会丢失。</p>
+            <div className="ccw-confirm-actions">
+              <button
+                type="button"
+                className="ccw-btn"
+                onClick={() => setCloseConfirmOpen(false)}
+              >
+                继续编辑
+              </button>
+              <button
+                type="button"
+                className="ccw-btn is-danger"
+                onClick={confirmAbandonClose}
+              >
+                确认退出
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  return createPortal(dialogNode, document.body);
+}

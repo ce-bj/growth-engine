@@ -143,7 +143,7 @@ const CONTENT_SCAN = [
 ]
 const CONTENT_RECHECK_LOCKED = '还有待处理项。优化或忽略完成后，才能重新检测。'
 const CONTENT_RECHECK_READY = '待处理项已全部处理，可以重新检测。'
-const CONTENT_RECHECK_CONFIRM = '重新检测会按最新页面重新评估全部 8 项内容，此前已忽略的项若仍有问题将重新检出（原忽略记录会重置），确认重检？'
+const CONTENT_RECHECK_CONFIRM = '重新检测会按最新页面重新评估全部 8 项内容，上一轮已忽略的记录会清空，确认重检？'
 
 function pdpSignature(snap) {
   return JSON.stringify({
@@ -1177,6 +1177,11 @@ function OptimizeCard({ item, state, skipped, ignoreReason, onSkip, onHandle, on
     if (allSkipped) return
     if (item.faqJump) {
       onOpenFaq?.()
+      return
+    }
+    if (item.id === 'trust-case') {
+      onAct?.(item)
+      window.dispatchEvent(new CustomEvent('growth-open-portal-content', { detail: { content: '客户案例', openAiCase: true } }))
       return
     }
     const link = ACTION_LINKS[item.id]

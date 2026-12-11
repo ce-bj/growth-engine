@@ -46,7 +46,7 @@ export default function ProductEditPage({
   autoOpenAiStamp = 0,
   onPublished,
   onReturnAiReady,
-  aiOptimizeButtonState = { disabled: false, label: "AI 详情优化/生成" },
+  aiOptimizeButtonState = { disabled: false, label: "AI优化详情" },
 }) {
   const [extendedOpen, setExtendedOpen] = useState(true);
   const [paramOpen, setParamOpen] = useState(true);
@@ -104,12 +104,13 @@ export default function ProductEditPage({
     onProductChange({ ...product, [key]: value });
   }
 
-  function handleApplyFromModal({ summary: nextSummary, contentHtml: nextHtml, traceId, source, strategy, wasModified }) {
+  function handleApplyFromModal({ title: nextTitle, summary: nextSummary, contentHtml: nextHtml, traceId, source, strategy, wasModified }) {
     setAppliedMeta({
       traceId,
       source,
       strategy,
       wasModified,
+      prevTitle: title,
       prevSummary: summary,
       prevHtml: contentHtml,
     });
@@ -117,6 +118,7 @@ export default function ProductEditPage({
     setPublishedBanner(null);
     onProductChange({
       ...product,
+      title: nextTitle || title,
       summary: nextSummary,
       contentHtml: nextHtml,
     });
@@ -127,6 +129,7 @@ export default function ProductEditPage({
     if (!appliedMeta) return;
     onProductChange({
       ...product,
+      title: appliedMeta.prevTitle ?? title,
       summary: appliedMeta.prevSummary,
       contentHtml: appliedMeta.prevHtml,
     });
@@ -230,7 +233,7 @@ export default function ProductEditPage({
               撤销本次 AI 回填
             </button>
             <button type="button" className="btn" onClick={openAiModalFromButton}>
-              重新打开 AI 工作台
+              再次优化
             </button>
             <button type="button" className="btn btn-primary" onClick={handlePublish}>
               立即发布上线
@@ -519,7 +522,7 @@ export default function ProductEditPage({
                         type="button"
                         onClick={openAiModalFromButton}
                         disabled={aiOptimizeButtonState.disabled}
-                        title="打开独立 AI 产品详情工作台（弹窗预览与修改，不自动发布）"
+                        title="打开 AI优化详情"
                       >
                         <svg className="spark" width="14" height="14" viewBox="0 0 16 16" aria-hidden>
                           <path fill="currentColor" d="M8 0.8 9.15 5.2h4.55L10.1 7.9l1.2 4.5L8 10.4 4.7 12.4l1.2-4.5L2.3 5.2h4.55z" />
@@ -573,7 +576,7 @@ export default function ProductEditPage({
                       ) : (
                         <div className="rich-empty-guide">
                           <p>
-                            当前产品详情正文为空。点击右上角「<strong>AI 详情优化/生成</strong>」打开独立工作台，可在弹窗内补充资料、选择策略并审校成稿后再安全回填。
+                            当前产品详情正文为空。点击右上角「<strong>AI优化详情</strong>」补充资料后生成。
                           </p>
                         </div>
                       )}
@@ -592,7 +595,7 @@ export default function ProductEditPage({
                   <textarea
                     className="summary-textarea"
                     rows={3}
-                    placeholder="用于搜索引擎与 AI 搜索摘要展示（AI 详情优化工作台将同步优化并回填此字段）"
+                    placeholder="用于搜索摘要，优化后回填到这里"
                     value={summary}
                     onChange={(e) => update("summary", e.target.value)}
                   />
@@ -834,11 +837,16 @@ export default function ProductEditPage({
                 取消
               </button>
               <button type="button" className="pdp-btn" onClick={forcePublishShort}>
-                不优化，仍要发布
+                不优化，直接发布
               </button>
-              <button type="button" className="pdp-btn is-primary" onClick={optimizeFromPublish}>
-                去 AI 一键优化
-              </button>
+              <span className="pdp-tip">
+                <button type="button" className="pdp-btn is-primary" onClick={optimizeFromPublish} aria-describedby="pdp-optimize-tip">
+                  去 AI 一键优化
+                </button>
+                <span className="pdp-tip-bubble" id="pdp-optimize-tip" role="tooltip">
+                  AI 会结合产品名称、行业规范和现有正文重写详情，补全产品是什么、用在哪里等关键信息，让搜索引擎和 AI 介绍、引用这个产品详情页时有内容可用。
+                </span>
+              </span>
             </div>
           </div>
         </div>

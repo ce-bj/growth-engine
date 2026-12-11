@@ -79,11 +79,13 @@ export function portalPageUrl(
   pdpOptimize = '',
   seo = '',
   portalProduct = '',
+  openAiCase = false,
 ) {
   const url = new URL(portalOrigin(), window.location.origin)
   url.searchParams.set('embed', 'page')
   if (highlightId) url.searchParams.set('highlight', highlightId)
   if (content) url.searchParams.set('content', content)
+  if (openAiCase) url.searchParams.set('openAiCase', '1')
   if (pdpOptimize) {
     url.searchParams.set('section', 'product')
     url.searchParams.set('pdpOptimize', pdpOptimize)

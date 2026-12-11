@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import HonorEditPage from "./HonorEditPage";
 import SeoSharePage from "./SeoSharePage";
+import CustomerCaseList from "./CustomerCaseList";
+import CustomerCaseEdit from "./CustomerCaseEdit";
 import {
   FAQ_DIMENSIONS,
   addDraft,
@@ -42,6 +44,7 @@ const CONTENT_TREE = [
   { title: "视频展示", children: ["视频展示"] },
   { title: "企业网点", children: ["网点管理", "名片管理", "门店预约"] },
   { title: "常见问题", children: ["常见问题"] },
+  { title: "客户案例", children: ["客户案例"] },
   { title: "文件下载", children: ["文件下载", "线索收集", "密码下载"] },
   { title: "友情链接", children: ["友情链接"] },
   { title: "领导介绍", children: ["领导介绍"] },
@@ -227,6 +230,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
   const [sortDir, setSortDir] = useState("desc");
   const [menu, setMenu] = useState(null);
   const [honor, setHonor] = useState(null);
+  const [caseEdit, setCaseEdit] = useState(null);
   const [dockOn, setDockOn] = useState(true);
   const [atTop, setAtTop] = useState(true);
   const stageRef = useRef(null);
@@ -309,7 +313,9 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
   const crumb = railNow === "product"
     ? ["首页", "网站管理", "数字门户全球营销版", "产品管理", productNow]
     : railNow === "content"
-      ? ["首页", "网站管理", "数字门户全球营销版", "内容管理", findGroup(contentKey), contentKey]
+      ? (contentKey === "客户案例"
+        ? ["首页", "网站管理", "数字门户全球营销版", "客户案例", "客户案例"]
+        : ["首页", "网站管理", "数字门户全球营销版", "内容管理", findGroup(contentKey), contentKey])
       : railNow === "seo"
         ? ["首页", "网站管理", "数字门户全球营销版", "SEO优化", seoKey]
         : ["首页", "网站管理", "数字门户全球营销版", railLabel];
@@ -329,6 +335,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
     setMenu(null);
     setKeyword("");
     setHonor(null);
+    setCaseEdit(null);
     if (id === "product") {
       setRail("product");
       setProductKey("产品列表");
@@ -344,6 +351,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
     setKeyword("");
     setMenu(null);
     setHonor(null);
+    setCaseEdit(null);
     onExitEdit();
   }
 
@@ -352,6 +360,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
     setKeyword("");
     setMenu(null);
     setHonor(null);
+    setCaseEdit(null);
     onExitEdit();
   }
 
@@ -450,7 +459,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
 
   return (
     <div className="sms">
-      {!honor && <aside className="sms-aside" aria-label="网站管理导航">
+      {!honor && !caseEdit && <aside className="sms-aside" aria-label="网站管理导航">
         <div className="sms-rail">
           <div className="sms-lang">
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
@@ -555,7 +564,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
       </aside>}
 
       <section className="sms-main">
-        {!honor && <div className="sms-crumb">
+        {!honor && !caseEdit && <div className="sms-crumb">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
             <path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6a2.5 2.5 0 0 1 0 5.5z" />
           </svg>
@@ -580,8 +589,12 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
         <div className="sms-stage" ref={stageRef}>
           {honor ? (
             <HonorEditPage record={honor} onBack={() => setHonor(null)} />
+          ) : caseEdit ? (
+            <CustomerCaseEdit caseId={caseEdit} onBack={() => setCaseEdit(null)} />
           ) : editing ? productEdit : showProductPage ? productList : railNow === "seo" ? (
             <SeoSharePage menu={seoKey} />
+          ) : railNow === "content" && contentKey === "客户案例" ? (
+            <CustomerCaseList onOpen={(id) => setCaseEdit(id)} onCreate={() => setCaseEdit("new")} />
           ) : (
             <div className="sms-panel">
               <div className="sms-head">
@@ -923,7 +936,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
 
       {faqToast ? <div className="sms-toast" role="status">{faqToast}</div> : null}
 
-      {!honor && dockOn ? (
+      {!honor && !caseEdit && dockOn ? (
         <div className="sms-dock">
           <div className="sms-dock-avatar" aria-hidden>
             <svg width="28" height="28" viewBox="0 0 28 28">
@@ -946,7 +959,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
             <button type="button" aria-label="收起侧栏" onClick={() => setDockOn(false)}>›</button>
           </div>
         </div>
-      ) : !honor ? (
+      ) : !honor && !caseEdit ? (
         <button type="button" className="sms-dock-tab" aria-label="展开运营助手" onClick={() => setDockOn(true)}>‹</button>
       ) : null}
     </div>

@@ -64,6 +64,21 @@ const SOURCE_BADGE: Record<PdpContentDraft['source'], string> = {
   todo_fix: '来自策略修改待办',
 }
 
+function customerOriginalVersion(draft: PdpContentDraft): DraftVersion {
+  return {
+    id: `v0-${draft.productId}`,
+    label: 'V0',
+    summary: draft.originalSummary || '',
+    html: draft.originalHtml || '',
+    note: '客户原文',
+    createdAt: '',
+  }
+}
+
+function withCustomerOriginal(draft: PdpContentDraft, versions: DraftVersion[]) {
+  return [customerOriginalVersion(draft), ...versions.filter((item) => item.label !== 'V0')]
+}
+
 function buildGenerationSteps(enableWebSearch: boolean): string[] {
   const steps = [
     '读取 L1 单品资料、原正文与全部图片并锁定原图地址',
@@ -212,7 +227,7 @@ function CanvasInner({
   // 成稿与版本状态
   const [draftSummary, setDraftSummary] = useState(initialDraft.summary || '')
   const [contentHtml, setContentHtml] = useState(initialDraft.contentHtml || '')
-  const [versions, setVersions] = useState<DraftVersion[]>(initialDraft.versions || [])
+  const [versions, setVersions] = useState<DraftVersion[]>(() => withCustomerOriginal(initialDraft, initialDraft.versions || []))
   const [activeVersionId, setActiveVersionId] = useState(initialDraft.activeVersionId || '')
   const [versionAligned, setVersionAligned] = useState(initialDraft.versionAligned ?? true)
   const [manualEdited, setManualEdited] = useState(initialDraft.manualEdited)
@@ -403,7 +418,7 @@ function CanvasInner({
       syncHtmlToEditor(res.html)
       setPlaceholderCount(res.placeholderCount)
       setKeptQualified(res.keptQualifiedModules)
-      setVersions([v1])
+      setVersions(withCustomerOriginal(initialDraft, [v1]))
       setActiveVersionId(v1.id)
       setVersionAligned(true)
       setManualEdited(false)
@@ -715,7 +730,8 @@ function CanvasInner({
         instruction: cmd,
         productName: initialDraft.productName,
       })
-      const label = `V1.${versions.length}`
+      const aiCount = versions.filter((item) => item.label !== 'V0').length
+      const label = `V1.${Math.max(aiCount, 1)}`
       const nextVer: DraftVersion = {
         id: `v-${Date.now()}`,
         label,
@@ -934,7 +950,7 @@ function CanvasInner({
             <span>撤销</span>
           </button>
 
-          {fromAiReady && (
+          {fromAiReady && !popupMode && (
             <div className="cc-view-menu" ref={viewMenuRef}>
               <button
                 type="button"
@@ -1457,10 +1473,9 @@ function CanvasInner({
                 </button>
               )}
 
-              {/* 版本条：仅记录 AI 初次生成 V1 与整稿微调 V1.1/V1.2 */}
               {versions.length > 0 && (
-                <div className="cc-version-bar" role="group" aria-label="AI 成稿版本切换">
-                  <span className="cc-version-label">AI 版本</span>
+                <div className="cc-version-bar" role="group" aria-label="成稿版本切换">
+                  <span className="cc-version-label">版本</span>
                   {versions.map((ver) => {
                     const active = versionAligned && activeVersionId === ver.id
                     return (
