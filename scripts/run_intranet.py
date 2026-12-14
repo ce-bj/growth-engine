@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Growth 一体启动：前端 + 对话后端。
+"""Growth 一体启动：前端 + 对话后端 + 客户案例 Agent。
 
 本地源码（有 workbench/）：
   前端  默认入口 增长工作台 5176 / 数字门户 5174 / 访客分析 5177 / 智能营销页 5186 / 一期AI工作台 5188
-  后端  chat-server 8787 / agent-bridge 8790
+  后端  chat-server 8787 / agent-bridge 8790 / 客户案例 Agent 8791
 
 内网打包目录（根目录有 index.html 和 visitor/）：
-  静态页 + chat-server + agent-bridge，并把 /_chat/ 反代到 8787。
+  静态页 + chat-server + agent-bridge + 客户案例 Agent，并把 /_chat/ 反代到 8787。
+
+客户案例 Agent 执行 demo-project/server/customer_case_server.py，解释器固定用
+demo-project/.venv-case。不要改用 agent-bridge 的虚拟环境，两边的 AgentScope 版本不同。
 
 用法（在 Growth 目录）：
   python3 scripts/run_intranet.py
@@ -58,7 +61,9 @@ else:
 
 CHAT_PORT = 8787
 BRIDGE_PORT = 8790
+CASE_PORT = 8791
 WEB_PORT_DEFAULT = 4181 if PACKED else 5176
+CASE_SCRIPT = (ROOT if PACKED else DEMO) / "server" / "customer_case_server.py"
 
 FRONTENDS = (
     ("demo-project", DEMO, 5174),
@@ -69,7 +74,7 @@ FRONTENDS = (
     ("one-ai-workbench", ONE_AI, 5188),
 )
 
-OWN_PORTS = (5174, 5176, 5177, 5178, 5186, 5188, CHAT_PORT, BRIDGE_PORT)
+OWN_PORTS = (5174, 5176, 5177, 5178, 5186, 5188, CHAT_PORT, BRIDGE_PORT, CASE_PORT)
 
 
 def load_env_file(path: Path) -> None:
@@ -108,6 +113,18 @@ def resolve_node() -> str:
     if not node:
         raise SystemExit("找不到 node，无法启动 chat-server")
     return node
+
+
+def resolve_case_python() -> str:
+    """客户案例 Agent 只用 .venv-case。共享虚拟环境里的 AgentScope 版本会对不上。"""
+    names = ("Scripts/python.exe", "bin/python") if os.name == "nt" else ("bin/python",)
+    roots = (DEMO, ROOT, DEMO_REMOTE)
+    for root in roots:
+        for name in names:
+            path = root / ".venv-case" / Path(name)
+            if path.is_file():
+                return str(path)
+    return ""
 
 
 def resolve_python() -> str:
@@ -213,6 +230,7 @@ def apply_runtime_env() -> None:
     os.environ["PYTHONPATH"] = pythonpath
     os.environ.setdefault("AGENT_PYTHON_URL", f"http://127.0.0.1:{BRIDGE_PORT}")
     os.environ.setdefault("AGENT_BRIDGE_PORT", str(BRIDGE_PORT))
+    os.environ.setdefault("CASE_AGENT_URL", f"http://127.0.0.1:{CASE_PORT}")
     os.environ.setdefault("CHAT_SERVER_PORT", str(CHAT_PORT))
     os.environ.setdefault("PYTHON_AGENT_MODULE", "ai_ops_assistant")
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
@@ -358,18 +376,33 @@ def start_backend(skip_bridge: bool) -> list[tuple[str, subprocess.Popen]]:
 
     if skip_bridge:
         print("[growth] 已跳过 agent-bridge", flush=True)
-        return children
-
-    agents_ok = (AGENTS / "ai_ops_assistant").is_dir() or (DEMO / "agents-workspace" / "ai_ops_assistant").is_dir()
-    if not BRIDGE_SCRIPT.is_file():
-        print("[growth] 未找到 agent-bridge，已跳过", flush=True)
-    elif not agents_ok:
-        print("[growth] 未找到 ai_ops_assistant，已跳过 agent-bridge", flush=True)
-    elif port_open(BRIDGE_PORT):
-        print(f"[growth] agent-bridge 已在 :{BRIDGE_PORT}，复用", flush=True)
     else:
-        python_bin = resolve_python()
-        children.append(("agent-bridge", spawn("agent-bridge", [python_bin, str(BRIDGE_SCRIPT)], cwd)))
+        agents_ok = (AGENTS / "ai_ops_assistant").is_dir() or (DEMO / "agents-workspace" / "ai_ops_assistant").is_dir()
+        if not BRIDGE_SCRIPT.is_file():
+            print("[growth] 未找到 agent-bridge，已跳过", flush=True)
+        elif not agents_ok:
+            print("[growth] 未找到 ai_ops_assistant，已跳过 agent-bridge", flush=True)
+        elif port_open(BRIDGE_PORT):
+            print(f"[growth] agent-bridge 已在 :{BRIDGE_PORT}，复用", flush=True)
+        else:
+            python_bin = resolve_python()
+            children.append(("agent-bridge", spawn("agent-bridge", [python_bin, str(BRIDGE_SCRIPT)], cwd)))
+
+    if not CASE_SCRIPT.is_file():
+        print("[growth] 未找到 customer_case_server.py，已跳过客户案例 Agent", flush=True)
+    elif port_open(CASE_PORT):
+        print(f"[growth] 客户案例 Agent 已在 :{CASE_PORT}，复用", flush=True)
+    else:
+        case_python = resolve_case_python()
+        if not case_python:
+            print("[growth] 未找到 .venv-case，已跳过客户案例 Agent", flush=True)
+        else:
+            children.append(
+                (
+                    "customer-case",
+                    spawn("customer-case", [case_python, str(CASE_SCRIPT)], CASE_SCRIPT.parents[1]),
+                )
+            )
     return children
 
 
@@ -464,6 +497,7 @@ def wait_ports(items: list[tuple[str, int]], timeout: float = 30) -> None:
     print("[growth] 后端", flush=True)
     print("[growth]   chat-server  http://127.0.0.1:8787/health", flush=True)
     print("[growth]   agent-bridge http://127.0.0.1:8790/health", flush=True)
+    print("[growth]   客户案例Agent http://127.0.0.1:8791/health", flush=True)
     if pending:
         still = ", ".join(f"{name}:{port}" for port, name in pending.items())
         print(f"[growth] 尚未起来：{still}", flush=True)
@@ -495,6 +529,8 @@ def run_dev(args: argparse.Namespace) -> None:
     expected.append(("chat-server", CHAT_PORT))
     if not args.skip_bridge:
         expected.append(("agent-bridge", BRIDGE_PORT))
+    if CASE_SCRIPT.is_file():
+        expected.append(("customer-case", CASE_PORT))
     wait_ports(expected)
 
     stopping = False
@@ -530,7 +566,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.environ.get("INTRANET_WEB_PORT", str(WEB_PORT_DEFAULT))))
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--skip-bridge", action="store_true", help="不启动 Python agent-bridge（仍启动 chat-server）")
-    parser.add_argument("--force", action="store_true", help="先结束占用 5174/5176/5177/5178/5186/5188/8787/8790 的进程")
+    parser.add_argument("--force", action="store_true", help="先结束占用 5174/5176/5177/5178/5186/5188/8787/8790/8791 的进程")
     args = parser.parse_args()
     if PACKED:
         run_packed(args.port, args.skip_bridge)

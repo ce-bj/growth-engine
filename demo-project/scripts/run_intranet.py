@@ -23,6 +23,7 @@ ENV_FILE = ROOT / ".env.server"
 LOG_DIR = ROOT / "logs"
 BRIDGE_SCRIPT = ROOT / "server" / "agent-bridge" / "bridge.py"
 CHAT_SCRIPT = ROOT / "server" / "chat-server.js"
+CASE_SCRIPT = ROOT / "server" / "customer_case_server.py"
 
 
 def load_env_file(path: Path) -> None:
@@ -54,6 +55,17 @@ def resolve_python() -> str:
     return sys.executable
 
 
+def resolve_case_python() -> str:
+    """客户案例 Agent 优先用独立环境。没有时才用和运营助手同一个虚拟环境。"""
+    for candidate in (
+        ROOT / ".venv-case" / "bin" / "python",
+        ROOT / ".venv" / "bin" / "python",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return resolve_python()
+
+
 def resolve_node() -> str:
     from shutil import which
 
@@ -72,6 +84,7 @@ def apply_runtime_env(web_port: int) -> None:
     os.environ["PYTHONPATH"] = pythonpath
     os.environ.setdefault("AGENT_PYTHON_URL", "http://127.0.0.1:8790")
     os.environ.setdefault("AGENT_BRIDGE_PORT", "8790")
+    os.environ.setdefault("CASE_AGENT_URL", "http://127.0.0.1:8791")
     os.environ.setdefault("CHAT_SERVER_PORT", "8787")
     os.environ.setdefault("PYTHON_AGENT_MODULE", "ai_ops_assistant")
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
@@ -133,6 +146,17 @@ def main() -> None:
         spawn("agent-bridge", [python_bin, str(BRIDGE_SCRIPT)], LOG_DIR / "bridge.log"),
         spawn("chat-server", [node_bin, str(CHAT_SCRIPT)], LOG_DIR / "chat.log"),
     ]
+    if CASE_SCRIPT.is_file():
+        children.insert(
+            0,
+            spawn(
+                "customer-case",
+                [resolve_case_python(), str(CASE_SCRIPT)],
+                LOG_DIR / "customer-case.log",
+            ),
+        )
+    else:
+        print("[intranet] 未找到 customer_case_server.py，客户案例真实 Agent 不可用", flush=True)
 
     handler = partial(QuietHandler, directory=str(web_dir))
     httpd = ThreadingHTTPServer(("0.0.0.0", web_port), handler)
@@ -156,6 +180,7 @@ def main() -> None:
     print(f"[intranet] web  http://0.0.0.0:{web_port}/  dir={web_dir}", flush=True)
     print("[intranet] chat http://0.0.0.0:8787/  nginx /_chat/", flush=True)
     print("[intranet] bridge http://127.0.0.1:8790/", flush=True)
+    print("[intranet] customer-case http://127.0.0.1:8791/  via /_chat/api/customer-case/", flush=True)
     try:
         httpd.serve_forever()
     finally:

@@ -457,12 +457,10 @@ export default function CaseAiDialog({
       })
         .then((data) => {
           clearTimers();
-          const keptTitle = optimize ? source?.name || "" : "";
           const result = {
             traceId: data.traceId || traceId,
             tier: data.tier,
-            title: keptTitle,
-            customerName: (activeForm.customerDisplayName || "").trim(),
+            title: (data.title || "").trim() || (optimize ? source?.name || "" : ""),
             summary: data.summary || "",
             body: data.bodyHtml || "",
             categories: activeForm.categories?.length
@@ -744,7 +742,7 @@ export default function CaseAiDialog({
             ...baseDraft,
             traceId: data.traceId || baseDraft.traceId,
             tier: data.tier || baseDraft.tier,
-            title: baseDraft.title,
+            title: (data.title || "").trim() || baseDraft.title,
             summary: data.summary || baseDraft.summary,
             body: data.bodyHtml || baseDraft.body,
             seoTitle: baseDraft.seoTitle,
@@ -864,12 +862,10 @@ export default function CaseAiDialog({
     const latestBody = isViewingV0
       ? draft.body
       : editorRef.current?.innerHTML || draft.body;
-    const customerName = (draft.customerName ?? form.customerDisplayName ?? "").trim();
-    const cleanTitle = draft.title.trim() || customerName || "未命名客户案例";
+    const cleanTitle = draft.title.trim() || "未命名客户案例";
     return {
       title: cleanTitle,
       name: cleanTitle,
-      customerName,
       summary: draft.summary.trim(),
       body: latestBody,
       categories: draft.categories?.length ? draft.categories : ["智慧交运"],
@@ -1764,12 +1760,10 @@ export default function CaseAiDialog({
                   <div className="ccw-compare-grid">
                     <div className="ccw-compare-col">
                       <div className="ccw-compare-head">优化前原文</div>
-                      {!realAgent && (
                       <div className="ccw-preview-field">
                         <span>案例名称</span>
                         <div className="ccw-compare-value">{draft.originalTitle || "—"}</div>
                       </div>
-                      )}
                       <div className="ccw-preview-field">
                         <span>案例描述</span>
                         <div className="ccw-compare-value">{draft.originalSummary || "—"}</div>
@@ -1786,18 +1780,10 @@ export default function CaseAiDialog({
                     </div>
                     <div className="ccw-compare-col is-ai">
                       <div className="ccw-compare-head is-ai">优化后</div>
-                      {!realAgent && (
                       <div className="ccw-preview-field">
                         <span>案例名称</span>
                         <div className="ccw-compare-value">{draft.title || "—"}</div>
                       </div>
-                      )}
-                      {realAgent && (
-                      <div className="ccw-preview-field">
-                        <span>客户名称</span>
-                        <div className="ccw-compare-value">{draft.customerName || form.customerDisplayName || "—"}</div>
-                      </div>
-                      )}
                       <div className="ccw-preview-field">
                         <span>案例描述</span>
                         <div className="ccw-compare-value">{draft.summary || "—"}</div>
@@ -1813,7 +1799,6 @@ export default function CaseAiDialog({
                   </div>
                 ) : (
                   <div className={`ccw-paper${phonePreview ? " is-phone" : ""}`}>
-                    {!realAgent && (
                     <label className="ccw-preview-field">
                       <span>案例名称</span>
                       <input
@@ -1823,19 +1808,6 @@ export default function CaseAiDialog({
                         onChange={(e) => setDraft({ ...draft, title: e.target.value })}
                       />
                     </label>
-                    )}
-                    {realAgent && (
-                    <label className="ccw-preview-field">
-                      <span>客户名称</span>
-                      <input
-                        className="ccw-input"
-                        value={draft.customerName ?? form.customerDisplayName ?? ""}
-                        disabled={isViewingV0}
-                        placeholder="客户全称或脱敏称谓"
-                        onChange={(e) => setDraft({ ...draft, customerName: e.target.value })}
-                      />
-                    </label>
-                    )}
                     <label className="ccw-preview-field">
                       <span>案例描述</span>
                       <textarea

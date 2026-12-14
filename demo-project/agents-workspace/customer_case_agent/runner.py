@@ -163,6 +163,7 @@ def build_turn(payload: dict[str, Any]) -> TurnContext:
 def _prompt(payload: dict[str, Any], turn: TurnContext) -> str:
     form = payload.get("form") if isinstance(payload.get("form"), dict) else {}
     source = payload.get("source") if isinstance(payload.get("source"), dict) else {}
+    titles = payload.get("existingTitles") if isinstance(payload.get("existingTitles"), list) else []
     lines = [
         f"mode={turn.mode}",
         f"traceId={turn.trace_id}",
@@ -182,6 +183,9 @@ def _prompt(payload: dict[str, Any], turn: TurnContext) -> str:
         "",
         "【L3 产品目录】只允许使用这些 id",
         turn.product_text,
+        "",
+        "【已有案例名称】",
+        "\n".join(f"- {title}" for title in titles[:50] if str(title).strip()) or "（无）",
         "",
         "【图片清单】这些原图会由编译器插入案例介绍，并在图下显示图片说明。你看不到像素，不要因为看不到图就省略它们。",
     ]
@@ -221,6 +225,7 @@ def _prompt(payload: dict[str, Any], turn: TurnContext) -> str:
                 str(payload.get("instruction") or ""),
                 "",
                 "【当前预览文案】",
+                f"案例名称：{current.get('title') or ''}",
                 f"摘要：{current.get('summary') or ''}",
                 "正文：" + _plain(str(current.get("body") or ""))[:4000],
             ]
@@ -230,7 +235,11 @@ def _prompt(payload: dict[str, Any], turn: TurnContext) -> str:
 
             lines.extend(["", "【当前案例 AST】", json.dumps(previous["ast"], ensure_ascii=False)])
     lines.append("")
-    lines.append("请按系统提示先读取对应 Skill，再调用 compile_and_validate_case。一期不要写标题和 SEO，正文只用段落，不要输出指标卡。")
+    custom_title = str(form.get("customTitle") or "").strip()
+    if custom_title:
+        lines.append(f"customTitle={custom_title}")
+        lines.append("customTitle 非空时，title 必须原样使用它。")
+    lines.append("请按系统提示先读取对应 Skill，再调用 compile_and_validate_case。必须输出案例名称 title、摘要 summary 和段落正文。不要写 SEO，不要输出指标卡。")
     return "\n".join(lines)
 
 

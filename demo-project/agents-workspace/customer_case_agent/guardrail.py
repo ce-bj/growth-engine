@@ -205,7 +205,6 @@ def _fold_cards_into_prose(ast: dict[str, Any]) -> None:
             target["paragraphs"].extend(extra)
     ast["overviewCard"] = []
     ast["metrics"] = []
-    ast["title"] = ""
     ast["seo"] = {"seoTitle": "", "keywords": "", "seoDesc": ""}
     ast["tags"] = []
 
@@ -447,12 +446,12 @@ def validate(ast: dict[str, Any], *, corpus: str, anonymous: bool, company_names
                 "fix": "用 L1 里已经出现的事实写成 1 到 3 句或 2 到 4 条要点，不要留空。",
             }
         )
-    if not ast["summary"] or len([section for section in ast["sections"] if _section_has_body(section)]) < 2:
+    if not ast["title"] or not ast["summary"] or len([section for section in ast["sections"] if _section_has_body(section)]) < 2:
         errors.append(
             {
                 "code": "STRUCTURE",
-                "detail": "摘要或正文章节为空。",
-                "fix": "至少输出摘要和 2 个有正文的 section。不要写标题和 SEO。",
+                "detail": "案例名称、摘要或正文章节为空。",
+                "fix": "输出 title、summary，以及至少 2 个有正文的 section。title 是案例名称，不要写 SEO。",
             }
         )
     return errors[:8]
@@ -479,8 +478,8 @@ def scrub(ast: dict[str, Any], *, corpus: str, anonymous: bool, company_names: l
             kept.append(sentence)
         return "".join(kept).strip()
 
-    ast["title"] = ""
     ast["summary"] = clean(ast["summary"])
+    ast["title"] = clean(ast["title"]) or ast["summary"][:35]
     for card in ast["overviewCard"]:
         card["label"] = clean(card["label"])
         card["value"] = clean(card["value"])

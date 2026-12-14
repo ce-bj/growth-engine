@@ -1,8 +1,7 @@
-const CASE_AGENT_PORT = 8791;
+const CHAT_API_URL = import.meta.env.VITE_CHAT_API_URL || "http://localhost:8787/api/chat";
 
 export function caseAgentBase() {
-  const host = window.location.hostname || "127.0.0.1";
-  return `http://${host}:${CASE_AGENT_PORT}`;
+  return `${CHAT_API_URL.replace(/\/api\/chat\/?$/, "")}/api/customer-case`;
 }
 
 export async function fetchCaseAgentHealth() {
@@ -16,7 +15,7 @@ export async function fetchCaseAgentHealth() {
 export async function fetchCaseActivity(traceId, after = 0, peek = false) {
   const query = peek ? "peek=1" : `after=${after}`;
   const response = await fetch(
-    `${caseAgentBase()}/api/customer-case/trace/${encodeURIComponent(traceId)}?${query}`,
+    `${caseAgentBase()}/trace/${encodeURIComponent(traceId)}?${query}`,
     { signal: AbortSignal.timeout(4000) },
   );
   if (!response.ok) return { seq: after, lines: [] };
@@ -26,7 +25,7 @@ export async function fetchCaseActivity(traceId, after = 0, peek = false) {
 export async function runCustomerCaseAgent(payload) {
   let response;
   try {
-    response = await fetch(`${caseAgentBase()}/api/customer-case/run`, {
+    response = await fetch(`${caseAgentBase()}/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -36,7 +35,7 @@ export async function runCustomerCaseAgent(payload) {
     if (error?.name === "TimeoutError") {
       throw new Error("真实 Agent 超过 3 分钟还没有返回，请再试一次");
     }
-    throw new Error("没有连上客户案例 Agent（8791）。请确认本机服务已启动");
+    throw new Error("没有连上客户案例 Agent。请确认本站的对话服务已启动");
   }
   let data = {};
   try {

@@ -24,6 +24,7 @@ loadEnvFile(path.join(PROJECT_ROOT, ".env.server"));
 
 const PORT = Number(process.env.CHAT_SERVER_PORT || 8787);
 const AGENT_PYTHON_URL = process.env.AGENT_PYTHON_URL || "";
+const CASE_AGENT_URL = (process.env.CASE_AGENT_URL || "http://127.0.0.1:8791").replace(/\/$/, "");
 const CHAT_REQUEST_TIMEOUT_MS = Number(process.env.CHAT_REQUEST_TIMEOUT_MS || 0);
 const AGENTSCOPE_BASE_URL = process.env.AGENTSCOPE_BASE_URL || "";
 const AGENT_ID = process.env.AGENTSCOPE_AGENT_ID || "";
@@ -356,6 +357,43 @@ async function handleChat(req, res) {
   }
 }
 
+function customerCaseTarget(reqUrl) {
+  const incoming = new URL(reqUrl || "/", "http://127.0.0.1");
+  if (incoming.pathname === "/api/customer-case/health") return `${CASE_AGENT_URL}/health`;
+  if (incoming.pathname === "/api/customer-case/run") return `${CASE_AGENT_URL}/api/customer-case/run`;
+  const trace = incoming.pathname.match(/^\/api\/customer-case\/trace\/([^/]+)$/);
+  if (trace) return `${CASE_AGENT_URL}/api/customer-case/trace/${trace[1]}${incoming.search}`;
+  return "";
+}
+
+async function proxyCustomerCase(req, res) {
+  const target = customerCaseTarget(req.url);
+  if (!target) return false;
+  const chunks = [];
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    for await (const chunk of req) chunks.push(chunk);
+  }
+  try {
+    const response = await fetch(target, {
+      method: req.method,
+      headers: { "Content-Type": req.headers["content-type"] || "application/json" },
+      body: req.method === "GET" || req.method === "HEAD" ? undefined : Buffer.concat(chunks),
+    });
+    const payload = Buffer.from(await response.arrayBuffer());
+    setCors(res);
+    res.writeHead(response.status, {
+      "Content-Type": response.headers.get("content-type") || "application/json; charset=utf-8",
+    });
+    res.end(payload);
+  } catch {
+    sendJson(res, 502, {
+      ok: false,
+      error: "没有连上客户案例 Agent。请确认本机 8791 已随站点一起启动。",
+    });
+  }
+  return true;
+}
+
 function resolveMode() {
   if (AGENT_PYTHON_URL) return "python-agent";
   if (AGENTSCOPE_BASE_URL && AGENT_ID && SESSION_ID) return "agentscope";
@@ -379,6 +417,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    if ((req.url || "").startsWith("/api/customer-case/")) {
+      const handled = await proxyCustomerCase(req, res);
+      if (!handled) sendJson(res, 404, { error: "Not found" });
+      return;
+    }
+
     if (req.method === "GET" && req.url === "/health") {
       if (AGENT_PYTHON_URL) {
         try {

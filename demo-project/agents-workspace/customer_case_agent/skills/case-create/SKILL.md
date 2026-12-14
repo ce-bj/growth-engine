@@ -56,7 +56,7 @@ metadata:
 - `missingHints`：写 1 到 3 条最能把本稿升级为「可核对好案例」的证据缺口（例如缺带基线和周期的实测指标、缺岗位级客户原话、缺验收/现场图、缺客户地区规模或旧系统约束）。缺口只写这里，绝不进正文。
 
 ## 五、JSON 字段契约与校验防雷
-1. 一期固定空值：`title` 为 `""`，`seo` 为 `{"seoTitle":"","keywords":"","seoDesc":""}`，`tags`、`overviewCard`、`metrics` 均为 `[]`。
+1. `title` 是案例名称，必填。消息里 `customTitle` 非空就原样使用；否则用「客户类型或可公开称谓 + 工况或方案 + 关键结果（L1 有才写）」，中文 20 到 35 字，避开【已有案例名称】。匿名时标题里不出现真实客户全称。`seo` 为 `{"seoTitle":"","keywords":"","seoDesc":""}`，`tags`、`overviewCard`、`metrics` 均为 `[]`。一期不写 SEO。
 2. `sections` 每项格式：`{"id":"...","heading":"具体业务小标题","layout":"prose","paragraphs":["..."],"bullets":[],"table":null}`。正文只写 `paragraphs`，禁用 `content`。
 3. `faq` 每项字段名必须为 `q` 和 `a`（禁用 `question`/`answer`），总条数不超过 4 组。
 4. `changeSummary` 必须是**字符串数组**（例如 `["按 B 档结构完成新建，基于一手事实整理三节正文与采购问答"]`），不可交单个字符串。

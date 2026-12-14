@@ -16,6 +16,7 @@ sleep 1
 sudo fuser -k 4179/tcp 2>/dev/null || true
 sudo fuser -k 8787/tcp 2>/dev/null || true
 sudo fuser -k 8790/tcp 2>/dev/null || true
+sudo fuser -k 8791/tcp 2>/dev/null || true
 sleep 1
 
 echo "== replace project dir =="
@@ -67,6 +68,10 @@ echo "== health =="
 curl -sS http://127.0.0.1:8787/health || true
 echo
 curl -sS http://127.0.0.1:8790/health || true
+echo
+curl -sS http://127.0.0.1:8791/health || true
+echo
+curl -sS http://127.0.0.1:8787/api/customer-case/health || true
 echo
 curl -sS -o /dev/null -w "web4179:%{http_code}\n" http://127.0.0.1:4179/ || true
 curl -sS -o /dev/null -w "nginx_demo:%{http_code}\n" http://127.0.0.1/demo-project/ || true
