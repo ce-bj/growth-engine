@@ -127,6 +127,27 @@ def resolve_case_python() -> str:
     return ""
 
 
+def ensure_case_python() -> str:
+    found = resolve_case_python()
+    if found:
+        return found
+    requirements = DEMO / "server" / "customer-case-requirements.txt"
+    if not requirements.is_file():
+        print("[growth] 未找到客户案例依赖清单，已跳过客户案例 Agent", flush=True)
+        return ""
+    venv_dir = DEMO / ".venv-case"
+    print("[growth] 服务器上没有 .venv-case，开始安装客户案例 Agent 环境", flush=True)
+    try:
+        subprocess.check_call([sys.executable, "-m", "venv", str(venv_dir)])
+        python_path = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        subprocess.check_call([str(python_path), "-m", "pip", "install", "-U", "pip"])
+        subprocess.check_call([str(python_path), "-m", "pip", "install", "-r", str(requirements)])
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"[growth] 安装 .venv-case 失败，已跳过客户案例 Agent：{exc}", flush=True)
+        return ""
+    return resolve_case_python()
+
+
 def resolve_python() -> str:
     candidates = []
     if os.name == "nt":
@@ -393,9 +414,9 @@ def start_backend(skip_bridge: bool) -> list[tuple[str, subprocess.Popen]]:
     elif port_open(CASE_PORT):
         print(f"[growth] 客户案例 Agent 已在 :{CASE_PORT}，复用", flush=True)
     else:
-        case_python = resolve_case_python()
+        case_python = ensure_case_python()
         if not case_python:
-            print("[growth] 未找到 .venv-case，已跳过客户案例 Agent", flush=True)
+            print("[growth] 客户案例 Agent 未能启动", flush=True)
         else:
             children.append(
                 (

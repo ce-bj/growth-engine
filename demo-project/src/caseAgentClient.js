@@ -1,7 +1,14 @@
-const CHAT_API_URL = import.meta.env.VITE_CHAT_API_URL || "http://localhost:8787/api/chat";
+function chatApiUrl() {
+  if (import.meta.env.VITE_CHAT_API_URL) return import.meta.env.VITE_CHAT_API_URL;
+  const host = typeof window !== "undefined" ? window.location.hostname : "";
+  if (host && host !== "localhost" && host !== "127.0.0.1") {
+    return `http://${host}:8787/api/chat`;
+  }
+  return "http://127.0.0.1:8787/api/chat";
+}
 
 export function caseAgentBase() {
-  return `${CHAT_API_URL.replace(/\/api\/chat\/?$/, "")}/api/customer-case`;
+  return `${chatApiUrl().replace(/\/api\/chat\/?$/, "")}/api/customer-case`;
 }
 
 export async function fetchCaseAgentHealth() {
