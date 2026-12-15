@@ -456,11 +456,12 @@ function clearOptimizeTimer(id) {
 }
 
 /** 发布保存产品（产品详情后台仅有发布态，点击「发布」才写入） */
-export function publishProductRecord(editorProduct, { aiOptimized = false, contentThin = false } = {}) {
+export function publishProductRecord(editorProduct, { aiOptimized = false, aiTag = "", contentThin = false } = {}) {
   const { date, time } = nowDateTime();
   const id = editorProduct.bizId || `prod-${Date.now()}`;
   clearOptimizeTimer(id);
-  const exists = cache.some((item) => item.id === id);
+  const prev = cache.find((item) => item.id === id) || null;
+  const exists = Boolean(prev);
   const record = {
     id,
     name: (editorProduct.title || "").trim() || "未命名产品",
@@ -473,13 +474,14 @@ export function publishProductRecord(editorProduct, { aiOptimized = false, conte
     delivery: editorProduct.delivery || "",
     publishedAt: date,
     publishTime: time,
-    views: exists ? cache.find((i) => i.id === id).views : 0,
-    visible: exists ? cache.find((i) => i.id === id).visible : true,
-    thumb: exists ? cache.find((i) => i.id === id).thumb : "bolt",
+    views: exists ? prev.views : 0,
+    visible: exists ? prev.visible : true,
+    thumb: editorProduct.thumb || (exists ? prev.thumb : "photo"),
     bin: "list",
     summary: editorProduct.summary || "",
     contentHtml: editorProduct.contentHtml || "",
     aiOptimized: aiOptimized || Boolean(editorProduct.aiOptimized),
+    aiTag: aiTag || editorProduct.aiTag || prev?.aiTag || "",
     contentThin: Boolean(contentThin),
     optimizing: false,
   };

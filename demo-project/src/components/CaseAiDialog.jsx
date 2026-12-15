@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { AiSpark } from "./Icons";
 import {
   CASE_CATEGORIES,
   CASE_DEMO_PRESETS,
@@ -43,11 +44,44 @@ function createEmptyForm() {
 }
 
 const QUICK_REFINES = [
-  { label: "精简字数", instruction: "精简字数更利落" },
-  { label: "偏工程专业", instruction: "语气更偏工程专业" },
-  { label: "痛点改表格", instruction: "痛点改用对照表" },
-  { label: "补 2 组 FAQ", instruction: "补充 2 组采购 FAQ" },
+  {
+    label: "痛点写具体",
+    instruction: "只改痛点：写成原来的做法、卡在哪里、现场约束。不要写「效率低」「高度重视」。其他章节不动。",
+  },
+  {
+    label: "结果写成一句",
+    instruction: "只改成果相关的句子：材料里已有的数字写成谁、在什么范围、原来的数字这种完整句。没有的数字不要编。其他章节不动。",
+  },
+  {
+    label: "去掉空话",
+    instruction: "删掉「显著提升、行业领先、品质卓越」这类不能被引用的空话，改成材料里已有的动作和工况。不要新增数字。",
+  },
+  {
+    label: "补采购两问",
+    instruction: "只在文末补 2 组采购方选型时会问的问题，答案只用已经写明的事实。正文其他部分不动。",
+  },
 ];
+
+const FIXED_PROGRESS = ["已收到材料", "正在组织正文", "正在核对事实", "正在整理成预览"];
+
+function clipRefineText(value, limit = 36) {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit).trimEnd()}…`;
+}
+
+function localRefineLines(instruction) {
+  const text = String(instruction || "").trim();
+  const brief = clipRefineText(text);
+  const parts = text.split(/[；;]/).map((part) => part.trim()).filter(Boolean);
+  let focus = "只改要求里点到的部分";
+  if (parts.length > 1) focus = "按这几条逐项改，其他不动";
+  else if (/痛点写具体|原来的做法|现场约束/.test(text)) focus = "只改痛点，写成原来的做法和卡点";
+  else if (/结果写成一句|完整句|已有的数字/.test(text)) focus = "只把已有成果写成完整句子";
+  else if (/去掉空话|不能被引用的空话|显著提升/.test(text)) focus = "删掉不能被引用的空话";
+  else if (/补采购两问|采购方选型|采购方会问/.test(text)) focus = "只补采购方会问的问题";
+  return [brief ? `按你的要求改：${brief}` : "已收到微调要求", focus, "改完了，可以看预览"];
+}
 
 export default function CaseAiDialog({
   open,
@@ -155,7 +189,13 @@ export default function CaseAiDialog({
         if (typeof data.seq === "number") after = data.seq;
         const texts = (data.lines || []).map((line) => line.text).filter(Boolean);
         if (texts.length) {
-          setActivityLines((prev) => [...prev, ...texts].slice(-6));
+          setActivityLines((prev) => {
+            const next = [...prev];
+            texts.forEach((line) => {
+              if (next[next.length - 1] !== line) next.push(line);
+            });
+            return next.slice(-6);
+          });
         }
       } catch {
         // 轮询失败不打断这一次生成或微调
@@ -209,6 +249,7 @@ export default function CaseAiDialog({
     setRefineInput("");
     setRefineBusy(false);
     setRefineNotice("");
+    setActivityLines([]);
     setCommitted(null);
     setCloseConfirmOpen(false);
     syncedTokenRef.current = "";
@@ -421,27 +462,15 @@ export default function CaseAiDialog({
       web_search: activeForm.enableWebSearch,
     });
 
-    const steps = optimize
-      ? [
-          "提取原文事实并锁定原图",
-          "整理原文表述",
-          "重构正文并补齐 SEO 与标签",
-        ]
-      : [
-          "读取单案素材与网站档案",
-          activeForm.enableWebSearch
-            ? "补充行业工况背景并校验合规"
-            : "校验事实与品牌合规规则",
-          "生成正文排版、SEO 与标签",
-        ];
+    const steps = FIXED_PROGRESS;
 
     const startTime = Date.now();
     clockRef.current = window.setInterval(() => {
       setElapsedSec(Math.max(1, Math.round((Date.now() - startTime) / 1000)));
     }, 350);
 
+    setActivityLines([]);
     if (realAgent) {
-      setActivityLines([]);
       watchActivity(traceId, 0);
       const existingTitles = getCases()
         .filter((item) => !item.bin && item.id !== source?.id)
@@ -707,7 +736,7 @@ export default function CaseAiDialog({
     if (realAgent) {
       setRefineBusy(true);
       setRefineNotice("");
-      setActivityLines(["已提交微调，正在看你的要求"]);
+      setActivityLines([]);
       const baseDraft = {
         ...draft,
         body: isViewingV0 ? draft.body : editorRef.current?.innerHTML || draft.body,
@@ -796,12 +825,15 @@ export default function CaseAiDialog({
 
     setRefineBusy(true);
     setRefineNotice("");
+    const lines = localRefineLines(text);
+    setActivityLines([lines[0]]);
+    timersRef.current.push(window.setTimeout(() => setActivityLines(lines.slice(0, 2)), 450));
     const baseDraft = {
       ...draft,
       body: isViewingV0 ? draft.body : editorRef.current?.innerHTML || draft.body,
     };
 
-    window.setTimeout(() => {
+    timersRef.current.push(window.setTimeout(() => {
       const refined = refineCaseDraft(baseDraft, text, {
         language: form.language,
         lastInput: lastGenContextRef.current?.lastInput,
@@ -829,13 +861,14 @@ export default function CaseAiDialog({
       setViewMode("result");
       setRefineInput("");
       setRefineBusy(false);
+      setActivityLines(lines);
       setRefineNotice(`${nextLabel} · ${refined.refineNote}`);
       trackCaseAiEvent("case_ai_quick_refine", {
         trace_id: draft.traceId,
         instruction: text,
         version: nextLabel,
       });
-    }, 280);
+    }, 900));
   }
 
   function handleUndo() {
@@ -988,23 +1021,7 @@ export default function CaseAiDialog({
 
   requestCloseRef.current = requestClose;
 
-  const genSteps = realAgent
-    ? optimize
-      ? ["读取原文、原图和网站档案", "客户案例 Agent 重构案例", "校验事实、合规并编译正文"]
-      : ["读取表单、档案和关联产品", "客户案例 Agent 生成案例", "校验事实、合规并编译正文"]
-    : optimize
-      ? [
-          "提取原文事实并锁定原图",
-          "整理原文表述",
-          "重构正文并补齐 SEO 与标签",
-        ]
-      : [
-          "读取单案素材与网站档案",
-          form.enableWebSearch
-            ? "补充行业工况背景并校验合规"
-            : "校验事实与品牌合规规则",
-          "生成正文排版、SEO 与标签",
-        ];
+  const genSteps = FIXED_PROGRESS;
 
   const modalSizeClass =
     phase === "ready"
@@ -1041,10 +1058,7 @@ export default function CaseAiDialog({
                 返回修改素材并重新生成
               </button>
             ) : (
-              <span className="ccw-mark" aria-hidden="true">
-                <i />
-                <i />
-              </span>
+              <AiSpark />
             )}
             <h2 id="ccw-title" className="ccw-title">
               {phase === "ready"
@@ -1202,7 +1216,7 @@ export default function CaseAiDialog({
                           className="ccw-textarea"
                           rows={3}
                           value={extra}
-                          placeholder="粘贴补充材料"
+                          placeholder="如有额外信息请补充，比如项目背景、实施过程、量化结果或客户原话"
                           onChange={(e) => setExtra(e.target.value)}
                         />
                         <div className="ccw-raw-foot">
@@ -1565,7 +1579,7 @@ export default function CaseAiDialog({
                 >
                   <span>更多设置</span>
                   <span className="ccw-more-meta">
-                    档案 {enabledL2.length}/{CASE_SITE_ARCHIVE.fields.length} · {form.enableWebSearch ? "联网开" : "仅内源"}
+                    知识画像 {enabledL2.length}/{CASE_SITE_ARCHIVE.fields.length} · {form.enableWebSearch ? "联网开" : "仅内源"}
                     {moreOpen ? " ▴" : " ▾"}
                   </span>
                 </button>
@@ -1591,7 +1605,7 @@ export default function CaseAiDialog({
                     )}
 
                     <div className="ccw-field">
-                      <span className="ccw-label">引用网站档案</span>
+                      <span className="ccw-label">引用知识画像</span>
                       <div className="ccw-chip-grid">
                         {CASE_SITE_ARCHIVE.fields.map((f) => {
                           const on = enabledL2.includes(f.key);
@@ -1611,16 +1625,22 @@ export default function CaseAiDialog({
                       </div>
                     </div>
 
-                    <label className="ccw-check-box">
-                      <input
-                        type="checkbox"
-                        checked={form.enableWebSearch}
-                        onChange={(e) =>
-                          patchForm({ enableWebSearch: e.target.checked })
-                        }
-                      />
-                      <span>允许联网补充行业工况背景</span>
-                    </label>
+                    <div className="ccw-web-search-row">
+                      <label className="ccw-check-box is-tip">
+                        <input
+                          type="checkbox"
+                          checked={form.enableWebSearch}
+                          onChange={(e) =>
+                            patchForm({ enableWebSearch: e.target.checked })
+                          }
+                        />
+                        <span>联网搜索</span>
+                        <span className="ccw-tip-mark" aria-hidden="true">?</span>
+                        <span className="ccw-tip-bubble" role="tooltip">
+                          按行业与业务场景联网查找相似优质客户案例，提炼其行业术语、写作思路与采购关注点辅助成稿；具体事实、数字与客户评价仍严格以本次提供资料为准，不套用他人数据。
+                        </span>
+                      </label>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1628,7 +1648,26 @@ export default function CaseAiDialog({
 
             <footer className="ccw-form-foot">
               <div className="ccw-foot-left">
-                {error && <span className="ccw-error-inline">{error}</span>}
+                {error ? (
+                  <span className="ccw-error-inline">{error}</span>
+                ) : (
+                  <div
+                    className="ccw-suite-bar"
+                    title="产品详情生成、FAQ生成与客户案例生成共享同一套知识画像与 AI 内容生成能力"
+                  >
+                    <span className="ccw-suite-dots" aria-hidden="true">
+                      <i />
+                      <i />
+                    </span>
+                    <span className="ccw-suite-label">AI 内容生成</span>
+                    <span className="ccw-suite-sep">·</span>
+                    <span className="ccw-suite-item">产品详情</span>
+                    <span className="ccw-suite-sep">/</span>
+                    <span className="ccw-suite-item">FAQ</span>
+                    <span className="ccw-suite-sep">/</span>
+                    <span className="ccw-suite-item is-current">客户案例</span>
+                  </div>
+                )}
               </div>
               <div className="ccw-foot-actions">
                 <button type="button" className="ccw-btn" onClick={requestClose}>
@@ -1666,7 +1705,7 @@ export default function CaseAiDialog({
               {(realAgent
                 ? activityLines.length
                   ? activityLines
-                  : ["正在连接客户案例 Agent"]
+                  : ["已收到材料"]
                 : genSteps
               ).map((stepText, idx, list) => {
                 const done = realAgent ? idx < list.length - 1 : runStep > idx;
@@ -1927,9 +1966,12 @@ export default function CaseAiDialog({
 
             {/* 底部：微调 + 确认落库 */}
             <footer className="ccw-ready-foot">
-              {realAgent && refineBusy && (
+              {refineBusy && (
                 <ol className="ccw-refine-log">
-                  {(activityLines.length ? activityLines : ["已提交微调，正在看你的要求"]).map(
+                  {(activityLines.length
+                    ? activityLines
+                    : [`按你的要求改：${clipRefineText(refineInput) || "已收到微调要求"}`]
+                  ).map(
                     (line, idx, list) => (
                       <li key={`${idx}-${line}`} className={idx === list.length - 1 ? "is-active" : "is-done"}>
                         {line}
@@ -1984,6 +2026,22 @@ export default function CaseAiDialog({
               </div>
 
               <div className="ccw-commit-row">
+                <div
+                  className="ccw-suite-bar"
+                  title="产品详情生成、FAQ生成与客户案例生成共享同一套知识画像与 AI 内容生成能力"
+                >
+                  <span className="ccw-suite-dots" aria-hidden="true">
+                    <i />
+                    <i />
+                  </span>
+                  <span className="ccw-suite-label">AI 内容生成</span>
+                  <span className="ccw-suite-sep">·</span>
+                  <span className="ccw-suite-item">产品详情</span>
+                  <span className="ccw-suite-sep">/</span>
+                  <span className="ccw-suite-item">FAQ</span>
+                  <span className="ccw-suite-sep">/</span>
+                  <span className="ccw-suite-item is-current">客户案例</span>
+                </div>
                 <div className="ccw-foot-actions">
                   {optimize ? (
                     <>

@@ -3,13 +3,13 @@ import HonorEditPage from "./HonorEditPage";
 import SeoSharePage from "./SeoSharePage";
 import CustomerCaseList from "./CustomerCaseList";
 import CustomerCaseEdit from "./CustomerCaseEdit";
+import FaqAiDialog from "./FaqAiDialog";
+import { AiSpark } from "./Icons";
 import {
   FAQ_DIMENSIONS,
   addDraft,
   applyFaqScenario,
-  generateFaqs,
   getFaqs,
-  planFaqGenerate,
   deleteFaqs,
   publishAllDrafts,
   publishFaq,
@@ -216,8 +216,6 @@ function railFromLocation() {
   return "content";
 }
 
-const FAQ_STEPS = ["读取网站已有内容", "AI 生成常见问题", "核对并发布上线"];
-
 export default function SiteManageShell({ editing, onExitEdit, productList, productEdit }) {
   const initialContent = contentFromLocation();
   const [lang, setLang] = useState("zh");
@@ -234,12 +232,11 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
   const [dockOn, setDockOn] = useState(true);
   const [atTop, setAtTop] = useState(true);
   const stageRef = useRef(null);
-  const faqTimers = useRef([]);
   const faqToastTimer = useRef(0);
   const [faqs, setFaqs] = useState(() => getFaqs());
   const [faqConfirm, setFaqConfirm] = useState(false);
   const [faqAdd, setFaqAdd] = useState(false);
-  const [faqRun, setFaqRun] = useState(null);
+  const [faqBusy, setFaqBusy] = useState(false);
   const [faqToast, setFaqToast] = useState("");
   const [faqForm, setFaqForm] = useState({ question: "", answer: "", dimension: FAQ_DIMENSIONS[0] });
   const [faqEditing, setFaqEditing] = useState(null);
@@ -279,7 +276,6 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
   }, []);
 
   useEffect(() => () => {
-    faqTimers.current.forEach((id) => window.clearTimeout(id));
     window.clearTimeout(faqToastTimer.current);
   }, []);
 
@@ -368,27 +364,6 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
     window.clearTimeout(faqToastTimer.current);
     setFaqToast(text);
     faqToastTimer.current = window.setTimeout(() => setFaqToast(""), 2400);
-  }
-
-  function startFaqGenerate() {
-    const plan = planFaqGenerate(getFaqs(), "portal");
-    setFaqConfirm(false);
-    if (plan.count === 0) {
-      showFaqToast("当前没有可补充的新问题");
-      return;
-    }
-    faqTimers.current.forEach((id) => window.clearTimeout(id));
-    setFaqRun(0);
-    const next = [];
-    for (let index = 0; index < FAQ_STEPS.length; index += 1) {
-      next.push(window.setTimeout(() => setFaqRun(index + 1), 700 * (index + 1)));
-    }
-    next.push(window.setTimeout(() => {
-      const added = generateFaqs("portal");
-      setFaqRun(null);
-      showFaqToast(added.length ? `已成功生成并发布 ${added.length} 条常见问题` : "当前没有可补充的新问题");
-    }, 700 * FAQ_STEPS.length + 400));
-    faqTimers.current = next;
   }
 
   function openFaqCreate() {
@@ -672,7 +647,10 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
                     )}
                   </div>
                   {contentKey === "常见问题" && (
-                    <button type="button" className="sms-btn sms-btn-ai" disabled={faqRun !== null} onClick={() => setFaqConfirm(true)}>AI生成FAQ</button>
+                    <button type="button" className="sms-btn sms-btn-ai" disabled={faqBusy} onClick={() => setFaqConfirm(true)}>
+                      <AiSpark />
+                      AI生成FAQ
+                    </button>
                   )}
                   <button type="button" className="sms-btn">分类管理</button>
                   <button type="button" className="sms-btn">回收站</button>
@@ -891,18 +869,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
         </div>
       </section>
 
-      {faqConfirm && (
-        <div className="sms-mask">
-          <div className="sms-dialog" role="dialog" aria-modal="true">
-            <h2>AI生成FAQ</h2>
-            <p>将根据网站现有产品、服务、公司实力与案例内容，智能补充常见问题并直接发布，是否继续？</p>
-            <div className="sms-dialog-actions">
-              <button type="button" className="sms-btn" onClick={() => setFaqConfirm(false)}>取消</button>
-              <button type="button" className="sms-btn-add sms-dialog-ok" onClick={startFaqGenerate}>继续</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <FaqAiDialog open={faqConfirm} onClose={() => setFaqConfirm(false)} onBusy={setFaqBusy} />
 
       {faqAdd && (
         <div className="sms-mask">
@@ -916,19 +883,6 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
             <div className="sms-dialog-actions">
               <button type="button" className="sms-btn" onClick={() => setFaqAdd(false)}>取消</button>
               <button type="button" className="sms-btn-add sms-dialog-ok" onClick={saveFaqDraft}>{faqEditing ? "保存" : "保存草稿"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {faqRun !== null && (
-        <div className="sms-mask">
-          <div className="sms-dialog" role="dialog" aria-modal="true">
-            <h2>正在生成并发布</h2>
-            <div className="sms-run">
-              {FAQ_STEPS.map((step, index) => (
-                <div key={step} className={`sms-run-step${index < faqRun ? " is-done" : ""}${index === faqRun ? " is-current" : ""}`}>{step}</div>
-              ))}
             </div>
           </div>
         </div>

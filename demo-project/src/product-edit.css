@@ -1553,8 +1553,8 @@ button {
   color: #ffffff;
 }
 
-.editor-tools-right .ai-optimize-btn.is-prominent:hover:not(:disabled) .spark {
-  color: #fef08a;
+.editor-tools-right .ai-optimize-btn.is-prominent:hover:not(:disabled) .ai-spark {
+  color: #ffffff;
 }
 
 .summary-textarea {

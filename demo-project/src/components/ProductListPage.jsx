@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import ProductCreateDialog from "./ProductCreateDialog";
+import { AiSpark } from "./Icons";
 import {
   getProducts,
   subscribeProducts,
@@ -18,6 +20,7 @@ function ProductMarks({ row }) {
     );
   }
   if (row.contentThin) return <span className="pl-thin-badge">内容过少</span>;
+  if (row.aiTag) return <span className="pl-ai-badge">{row.aiTag}</span>;
   return null;
 }
 
@@ -121,6 +124,7 @@ export default function ProductListPage({ onEditProduct }) {
   const [selected, setSelected] = useState([]);
   const [menu, setMenu] = useState(null);
   const [toast, setToast] = useState("");
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => subscribeProducts(setRows), []);
 
@@ -171,6 +175,11 @@ export default function ProductListPage({ onEditProduct }) {
   function createProduct() {
     setMenu(null);
     onEditProduct?.(toEditorProduct(null));
+  }
+
+  function openAiCreate() {
+    setMenu(null);
+    setCreating(true);
   }
 
   function moveSelected(nextBin) {
@@ -308,6 +317,10 @@ export default function ProductListPage({ onEditProduct }) {
             </div>
           )}
         </div>
+        <button type="button" className="pl-ai-entry" onClick={openAiCreate}>
+          <AiSpark />
+          AI生成产品详情
+        </button>
         <button type="button" className={`sms-btn${bin === "recycle" ? " is-on" : ""}`} onClick={() => setBin(bin === "recycle" ? "list" : "recycle")}>回收站</button>
         <button type="button" className="sms-btn" onClick={toggleSort}>排序</button>
         <div className="sms-split" onMouseDown={(event) => event.stopPropagation()}>
@@ -438,6 +451,12 @@ export default function ProductListPage({ onEditProduct }) {
         </div>
       )}
       {toast ? <div className="pl-toast" role="status">{toast}</div> : null}
+      <ProductCreateDialog
+        open={creating}
+        onClose={() => setCreating(false)}
+        onOpenEditor={(product) => onEditProduct?.(product)}
+        onPublished={(saved) => setToast(`已发布产品「${saved.name}」`)}
+      />
     </div>
   );
 }

@@ -47,39 +47,136 @@ def _trace_path(trace_id: str) -> Path:
     return LOG_DIR / f"{_safe_name(trace_id)}.jsonl"
 
 
-def _describe_activity(record: dict[str, Any]) -> str | None:
-    """把排查日志收成给页面看的一句话。不返回提示词、正文或报错原文。"""
+def _clip(text: Any, limit: int = 36) -> str:
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[:limit].rstrip() + "…"
+
+
+def _loads(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return {}
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return {}
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except json.JSONDecodeError:
+            return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _compile_status(record: dict[str, Any]) -> str:
+    payload = _loads(record.get("output"))
+    status = str(payload.get("status") or "")
+    if status:
+        return status
+    preview = f"{record.get('preview') or ''} {record.get('output') or ''}"
+    if "PASSED" in preview:
+        return "PASSED"
+    if "REJECTED" in preview:
+        return "REJECTED"
+    return ""
+
+
+def _describe_fixed(record: dict[str, Any]) -> str | None:
+    """生成和优化只用四句固定进度，不带这篇案例的内容。"""
     kind = record.get("kind")
-    mode = record.get("mode")
+    name = record.get("name")
     if kind == "input":
-        return {
-            "create": "已收到材料，开始写这篇案例",
-            "optimize": "已读到当前案例，开始整理",
-            "refine": "已收到微调要求，只改你点到的部分",
-        }.get(mode, "已开始处理")
-    if kind == "tool_call":
-        name = record.get("name")
-        if name == "Skill":
-            return "正在读取这次要用的写法"
-        if name == "compile_and_validate_case":
-            return "正在核对事实、图片和禁用词"
+        return "已收到材料"
+    if kind == "tool_call" and name == "Skill":
+        return "正在组织正文"
+    if kind == "model_output":
+        names = record.get("toolNames") or []
+        if "Skill" in names:
+            return "正在组织正文"
+        if "compile_and_validate_case" in names:
+            return "正在核对事实"
         return None
-    if kind == "tool_result":
-        name = record.get("name")
-        preview = str(record.get("preview") or "")
-        if name == "Skill":
-            return "写法要求已经读完"
-        if name == "compile_and_validate_case" and "PASSED" in preview:
-            return "这一版通过了校验，正在放进预览"
-        if name == "compile_and_validate_case" and "REJECTED" in preview:
-            return "有一处没通过，正在按提示改"
+    if kind == "tool_call" and name == "compile_and_validate_case":
+        return "正在核对事实"
+    if kind == "tool_result" and name == "compile_and_validate_case":
+        if _compile_status(record) == "PASSED":
+            return "正在整理成预览"
+        return "正在核对事实"
+    if kind == "force_compile" and record.get("passed"):
+        return "正在整理成预览"
+    if kind == "model_error":
+        return "模型这次没有正常返回"
+    return None
+
+
+def _refine_focus(instruction: str) -> str | None:
+    text = instruction or ""
+    parts = [part.strip() for part in re.split(r"[；;]", text) if part.strip()]
+    if len(parts) > 1:
+        return "按这几条逐项改，其他不动"
+    if re.search(r"痛点写具体|原来的做法|现场约束", text):
+        return "只改痛点，写成原来的做法和卡点"
+    if re.search(r"结果写成一句|完整句|已有成果|已有的数字", text):
+        return "只把已有成果写成完整句子"
+    if re.search(r"去掉空话|不能被引用的空话|显著提升", text):
+        return "删掉不能被引用的空话"
+    if re.search(r"补采购两问|采购方选型|采购方会问", text):
+        return "只补采购方会问的问题"
+    return "只改要求里点到的部分"
+
+
+def _describe_refine(record: dict[str, Any]) -> str | None:
+    """微调进度从这次日志的短字段里抽一句，不送出正文和提示词。"""
+    kind = record.get("kind")
+    name = record.get("name")
+    if kind == "input":
+        request = record.get("request") if isinstance(record.get("request"), dict) else {}
+        instruction = _clip(request.get("instruction") or "", 36)
+        return f"按你的要求改：{instruction}" if instruction else "已收到微调要求"
+    if kind == "tool_call" and name == "Skill":
+        request = record.get("request") if isinstance(record.get("request"), dict) else {}
+        return _refine_focus(str(request.get("instruction") or ""))
+    if kind == "tool_call" and name == "web_search_industry_context":
+        query = _clip(_loads(record.get("input")).get("query") or "", 24)
+        if query:
+            return f"查了「{query}」，这一期不会真的上网"
+        return "这一期不会真的上网"
+    if kind == "tool_call" and name == "compile_and_validate_case":
+        return "正在按这个要求改"
+    if kind == "tool_result" and name == "compile_and_validate_case":
+        status = _compile_status(record)
+        if status == "REJECTED":
+            errors = _loads(record.get("output")).get("errors") or []
+            detail = ""
+            if errors and isinstance(errors[0], dict):
+                detail = errors[0].get("detail") or errors[0].get("code") or ""
+            detail = _clip(detail, 42)
+            return f"这版没过：{detail}" if detail else "这版没过，正在按提示改"
+        if status == "PASSED":
+            return "改完了，可以看预览"
         return None
+    if kind == "model_output":
+        text = _clip(record.get("text") or "", 80)
+        return text or None
     if kind == "retry":
         return "这张图没能送进模型，改为按文字写图片说明"
     if kind == "force_compile" and record.get("passed"):
         return "已按规则整理成可预览的正文"
     if kind == "model_error":
         return "模型这次没有正常返回"
+    return None
+
+
+def _describe_activity(record: dict[str, Any]) -> str | None:
+    """把排查日志收成给页面看的一句话。不返回提示词、正文或报错原文。"""
+    mode = record.get("mode")
+    if mode == "refine":
+        return _describe_refine(record)
+    if mode in {"create", "optimize"}:
+        return _describe_fixed(record)
     return None
 
 
@@ -96,25 +193,28 @@ def read_activity(trace_id: str, after_seq: int = 0) -> dict[str, Any]:
     if not path.is_file():
         return {"seq": 0, "lines": []}
     lines: list[dict[str, Any]] = []
-    checks = 0
+    instruction = ""
     index = 0
     for raw in path.read_text(encoding="utf-8").splitlines():
         if not raw.strip():
             continue
         index += 1
-        if index <= after_seq:
-            continue
         try:
             record = json.loads(raw)
         except json.JSONDecodeError:
             continue
+        if record.get("kind") == "input":
+            request = record.get("request") if isinstance(record.get("request"), dict) else {}
+            instruction = str(request.get("instruction") or "")
+        if index <= after_seq:
+            continue
         text = _describe_activity(record)
         if (
-            record.get("kind") == "tool_call"
-            and record.get("name") == "compile_and_validate_case"
+            record.get("mode") == "refine"
+            and record.get("kind") == "tool_call"
+            and record.get("name") == "Skill"
         ):
-            checks += 1
-            text = "正在核对事实、图片和禁用词" if checks == 1 else f"第 {checks} 次核对事实和图片"
+            text = _refine_focus(instruction)
         if text and (not lines or lines[-1]["text"] != text):
             lines.append({"seq": index, "text": text})
     return {"seq": index, "lines": lines}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Icon } from "./Icons";
+import { AiSpark, Icon } from "./Icons";
 import ProductAiWorkbenchModal from "./ProductAiWorkbenchModal";
 import { detailRichTextLength, publishProductRecord, startProductAssistOptimize, trackPdpEvent } from "../productStore";
 
@@ -524,9 +524,7 @@ export default function ProductEditPage({
                         disabled={aiOptimizeButtonState.disabled}
                         title="打开 AI优化详情"
                       >
-                        <svg className="spark" width="14" height="14" viewBox="0 0 16 16" aria-hidden>
-                          <path fill="currentColor" d="M8 0.8 9.15 5.2h4.55L10.1 7.9l1.2 4.5L8 10.4 4.7 12.4l1.2-4.5L2.3 5.2h4.55z" />
-                        </svg>
+                        <AiSpark />
                         {aiOptimizeButtonState.label}
                       </button>
                       <button type="button" onClick={() => setFullWidth((value) => !value)}>

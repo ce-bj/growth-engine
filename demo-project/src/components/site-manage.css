@@ -716,9 +716,79 @@
   cursor: pointer;
 }
 
-.sms-btn-ai {
-  color: #3989ff;
+.sms-btn-ai,
+.pl-ai-entry {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(57, 137, 255, 0.4);
+  border-radius: 4px;
+  background: rgba(57, 137, 255, 0.08);
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.sms-btn-ai:hover:not(:disabled),
+.pl-ai-entry:hover:not(:disabled) {
+  background: rgba(57, 137, 255, 0.14);
   border-color: #3989ff;
+  color: #1d4ed8;
+}
+
+.sms-btn-ai:active:not(:disabled),
+.pl-ai-entry:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.sms-btn-ai:disabled,
+.pl-ai-entry:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ai-entry-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.ai-entry-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #3989ff;
+  display: block;
+}
+
+.ai-entry-dots i:last-child {
+  opacity: 0.45;
+}
+
+.ai-spark {
+  display: block;
+  flex: none;
+}
+
+.pl-ai-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(57, 137, 255, 0.08);
+  border: 1px solid rgba(57, 137, 255, 0.28);
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 .sms-faq-q {
@@ -781,6 +851,237 @@
 .sms-dialog-ok {
   min-width: 72px;
   letter-spacing: 0;
+}
+
+.faq-ai-dialog {
+  width: 520px;
+  padding: 0;
+}
+
+.faq-ai-dialog.is-status {
+  width: 440px;
+}
+
+.faq-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 0;
+}
+
+.faq-ai-head h2 {
+  margin: 0;
+}
+
+.faq-ai-close {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #909399;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.faq-ai-close:hover {
+  background: #f5f7fa;
+  color: #606266;
+}
+
+.faq-ai-form {
+  padding: 4px 20px 16px;
+}
+
+.faq-ai-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+  border: none;
+  min-inline-size: 0;
+}
+
+.faq-ai-item > span,
+.faq-ai-item legend {
+  color: #606266;
+  font-size: 14px;
+  line-height: 22px;
+  padding: 0;
+}
+
+.faq-ai-stat {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 132px;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 4px;
+  background: #f5f7fb;
+}
+
+.faq-ai-stat span {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.faq-ai-stat strong {
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.faq-ai-item p,
+.faq-ai-status,
+.faq-ai-empty {
+  margin: 0;
+  color: #606266;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.faq-ai-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid #3989ff;
+  border-radius: 3px;
+  background: #f5f9ff;
+  cursor: default;
+}
+
+.faq-ai-choice input {
+  margin-top: 4px;
+  accent-color: #3989ff;
+}
+
+.faq-ai-choice span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.faq-ai-choice strong {
+  color: #303133;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.faq-ai-choice em {
+  color: #909399;
+  font-size: 12px;
+  font-style: normal;
+  line-height: 20px;
+}
+
+.faq-ai-submit-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.faq-ai-submit-tip {
+  display: none;
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: max-content;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: #303133;
+  color: #fff;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.faq-ai-submit-wrap:hover .faq-ai-submit-tip {
+  display: block;
+}
+
+.faq-ai-dialog.is-status .faq-ai-status,
+.faq-ai-dialog.is-status .faq-ai-steps,
+.faq-ai-dialog.is-status .sms-dialog-actions {
+  margin-left: 20px;
+  margin-right: 20px;
+}
+
+.faq-ai-dialog.is-status .faq-ai-status {
+  margin-top: 12px;
+}
+
+.faq-ai-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.faq-ai-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #c0c4cc;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.faq-ai-steps i {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  font-size: 12px;
+  flex: none;
+}
+
+.faq-ai-steps .is-current {
+  color: #3989ff;
+}
+
+.faq-ai-steps .is-done {
+  color: #67c23a;
+}
+
+.faq-ai-form .sms-dialog-actions {
+  margin-top: 20px;
+}
+
+.faq-ai-submit {
+  min-width: 72px;
+  padding: 0 16px;
+  border-radius: 3px;
+  background: #3989ff;
+  border-color: #3989ff;
+  color: #fff;
+  letter-spacing: 0;
+}
+
+.faq-ai-submit:hover:not(:disabled) {
+  background: #2f7ae6;
+  border-color: #2f7ae6;
+}
+
+.faq-ai-submit:disabled {
+  background: #a0cfff;
+  border-color: #a0cfff;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .sms-form {

@@ -108,6 +108,11 @@ export function countFaqs(list = items) {
 
 export function planFaqGenerate(list = items, entry = 'ready') {
   const counts = countFaqs(list)
+  if (entry === 'app') {
+    const count = Math.max(0, PASS_LINE - counts.published)
+    if (count === 0) return { mode: 'none', count: 0, ...counts }
+    return { mode: 'fill', count, ...counts }
+  }
   if (entry === 'ready' && counts.published < PASS_LINE && counts.drafts >= PASS_LINE) {
     return { mode: 'drafts', count: 0, ...counts }
   }

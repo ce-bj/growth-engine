@@ -10,6 +10,7 @@ import {
 } from "../customerCaseStore";
 import { formatNow } from "../caseStudyEngine";
 import CaseAiDialog from "./CaseAiDialog";
+import { AiSpark } from "./Icons";
 import "./customer-case.css";
 
 function Caret({ open }) {
@@ -218,10 +219,7 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
             setAiOpen(true);
           }}
         >
-          <span className="ccase-entry-dots" aria-hidden>
-            <i />
-            <i />
-          </span>
+          <AiSpark />
           AI 生成客户案例
         </button>
         <button
@@ -233,10 +231,7 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
             setAiOpen(true);
           }}
         >
-          <span className="ccase-entry-dots" aria-hidden>
-            <i />
-            <i />
-          </span>
+          <AiSpark />
           AI 生成客户案例（真实Agent）
         </button>
         <button

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AiSpark } from "./Icons";
 import {
-  INDUSTRY_OPTIONS,
   countPlaceholders,
   extractExistingImages,
   generateProductDetail,
@@ -10,6 +10,7 @@ import {
 import {
   SITE_PROFILE_ARCHIVE,
   createTraceId,
+  detailRichTextLength,
   readPdpTelemetry,
   trackPdpEvent,
 } from "../productStore";
@@ -25,8 +26,8 @@ const QUICK_REFINES = [
 const WEB_SEARCH_TIMEOUT_MS = 120000; // PRD 明确：L4 外部联网抓取超时上限 2 分钟
 
 function buildSteps(enableWebSearch) {
-  const steps = ["读取当前详情与补充资料", "对齐行业规范与网站档案"];
-  if (enableWebSearch) steps.push("补充同类结构与常见问题");
+  const steps = ["读取当前详情与补充资料", "对照知识画像整理内容"];
+  if (enableWebSearch) steps.push("联网搜索同类产品，学习写法与优点");
   steps.push("生成摘要与正文");
   return steps;
 }
@@ -58,10 +59,6 @@ export default function ProductAiWorkbenchModal({
   );
   const [materialOpen, setMaterialOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [industry, setIndustry] = useState(
-    () => aiReadyContext?.industry || product?.industry || (productName.includes("搅拌") ? "饲料加工机械" : productName.includes("螺栓") || productName.includes("螺母") ? "紧固件" : "通用工业品"),
-  );
-  const [keywords, setKeywords] = useState("");
   const [enableWebSearch, setEnableWebSearch] = useState(false);
   const [strategy, setStrategy] = useState("honest_placeholder");
 
@@ -88,6 +85,8 @@ export default function ProductAiWorkbenchModal({
   const [refineInput, setRefineInput] = useState("");
   const [refineBusy, setRefineBusy] = useState(false);
   const [statusNotice, setStatusNotice] = useState("");
+  const [viewMode, setViewMode] = useState("result");
+  const [phonePreview, setPhonePreview] = useState(false);
 
   // 占位符内联填空弹窗 + 防呆拦截弹窗
   const [fillingChip, setFillingChip] = useState(null); // { label, value, nodeIndex }
@@ -101,6 +100,7 @@ export default function ProductAiWorkbenchModal({
   const [editorSyncTick, setEditorSyncTick] = useState(0);
 
   const editorRef = useRef(null);
+  const refineInputRef = useRef(null);
   const versionsRef = useRef([]);
   const currentHtmlRef = useRef("");
   const timersRef = useRef([]);
@@ -138,15 +138,6 @@ export default function ProductAiWorkbenchModal({
     if (!open) return undefined;
     clearRunTimers();
     setPayloadError(Boolean(aiReadyContext?.payloadError));
-    setIndustry(
-      aiReadyContext?.industry ||
-        product?.industry ||
-        (productName.includes("搅拌")
-          ? "饲料加工机械"
-          : productName.includes("螺栓") || productName.includes("螺母")
-            ? "紧固件"
-            : "通用工业品"),
-    );
     setStrategy("honest_placeholder");
     setMaterialOpen(false);
     setMoreOpen(false);
@@ -165,6 +156,9 @@ export default function ProductAiWorkbenchModal({
     setPlaceholderFilledCount(0);
     setStatusNotice("");
     setErrorMessage("");
+    setViewMode("result");
+    setPhonePreview(false);
+    setRefineInput("");
 
     trackPdpEvent("pdp_ai_modal_open", {
       source,
@@ -241,14 +235,14 @@ export default function ProductAiWorkbenchModal({
         const result = generateProductDetail({
           productName,
           categoryName,
-          industryName: industry,
+          autoIndustry: true,
           existingSummary,
           existingHtml,
           extraText,
           uploadedFileName,
           uploadedText,
           siteProfileFields: profileFields,
-          keywords,
+          keywords: "",
           strategy: useStrategy,
           enableWebSearch: useWebSearch,
           webSearchFallback: webFallback,
@@ -325,24 +319,36 @@ export default function ProductAiWorkbenchModal({
   }
 
   function commitGeneratedVersion(html, summary) {
-    const item = {
-      id: `v-${Date.now()}-0`,
+    const original = {
+      id: "v0",
+      label: "V0",
+      html: existingHtml,
+      summary: existingSummary,
+      title: productName,
+      kind: "original",
+      instruction: "客户原文",
+    };
+    const generated = {
+      id: `v-${Date.now()}-1`,
       label: "V1",
       html,
       summary,
+      title: productName,
       kind: "generate",
       instruction: "初次生成",
     };
-    commitVersionList([item], item.id);
+    commitVersionList([original, generated], generated.id);
   }
 
   function appendAiRevision(html, summary, instruction) {
     const prev = versionsRef.current;
+    const aiCount = prev.filter((item) => item.kind !== "original").length;
     const item = {
       id: `v-${Date.now()}-${prev.length}`,
-      label: prev.length === 0 ? "V1" : `V1.${prev.length}`,
+      label: aiCount <= 1 ? "V1.1" : `V1.${aiCount}`,
       html,
       summary,
+      title: draftTitle,
       kind: "refine",
       instruction,
     };
@@ -358,12 +364,31 @@ export default function ProductAiWorkbenchModal({
     if (!version) return;
     setActiveVersionId(version.id);
     setVersionAligned(true);
+    if (version.kind === "original") {
+      setViewMode("result");
+      setStatusNotice("已载入 V0 · 客户原文。原文只读。");
+      return;
+    }
+    if (version.title) setDraftTitle(version.title);
     setDraftSummary(version.summary);
     syncEditorHtml(version.html, version.summary);
     setStatusNotice(`已载入 ${version.label} · ${version.instruction}。手动修改不会另存为新版本。`);
   }
 
+  function fillRefineInput(instruction) {
+    const text = String(instruction || "").trim();
+    if (!text) return;
+    setRefineInput((prev) => {
+      const current = prev.trim();
+      if (!current) return text;
+      if (current.split(/[；;]/).map((part) => part.trim()).includes(text)) return prev;
+      return `${current}；${text}`;
+    });
+    window.setTimeout(() => refineInputRef.current?.focus(), 0);
+  }
+
   function handleEditorInput() {
+    if (activeVersionId === "v0") return;
     if (!editorRef.current) return;
     const html = editorRef.current.innerHTML;
     currentHtmlRef.current = html;
@@ -447,7 +472,7 @@ export default function ProductAiWorkbenchModal({
   // 底部整稿对话微调（传入当前最新手改 HTML + 摘要，保留撤销上一版）
   function triggerGlobalRefine(instructionText, refineType = "custom_input") {
     const cmd = String(instructionText || "").trim();
-    if (!cmd || refineBusy || phase !== "ready") return;
+    if (!cmd || refineBusy || phase !== "ready" || activeVersionId === "v0") return;
     setRefineBusy(true);
     const prevHtml = editorRef.current?.innerHTML ?? currentHtmlRef.current;
     const prevSummary = draftSummary;
@@ -585,6 +610,8 @@ export default function ProductAiWorkbenchModal({
 
   if (!open) return null;
 
+  const isViewingV0 = activeVersionId === "v0";
+  const liveHtml = currentHtmlRef.current;
   const steps = buildSteps(enableWebSearch);
   const qualifiedCount = draftMeta?.keptQualifiedModules?.length || 0;
   const sourcePreview = [extraText.replace(/\s+/g, " ").trim(), uploadedFileName].filter(Boolean).join(" · ");
@@ -601,12 +628,27 @@ export default function ProductAiWorkbenchModal({
                 返回修改并重新生成
               </button>
             ) : (
-              <span className="pdp-ink-dots" aria-hidden>
-                <i />
-                <i />
-              </span>
+              <AiSpark />
             )}
             <h2 className="pdp-head-title">{phase === "ready" ? "详情预览" : "AI优化详情"}</h2>
+            {phase === "ready" && versions.length > 0 && (
+              <div className="pdp-version-list" role="tablist" aria-label="版本">
+                {versions.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={versionAligned && item.id === activeVersionId}
+                    className={`pdp-version-chip${versionAligned && item.id === activeVersionId ? " is-on" : ""}`}
+                    title={`${item.label} · ${item.instruction}`}
+                    onClick={() => switchVersion(item)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {phase === "ready" && !versionAligned && <span className="pdp-version-hint">手改未记版本</span>}
             {phase !== "ready" && source === "ai_ready_optimize" && !payloadError && (
               <span className="pdp-source-tag">AI Ready</span>
             )}
@@ -619,15 +661,47 @@ export default function ProductAiWorkbenchModal({
 
           <div className="pdp-head-right">
             {phase === "ready" && (
-              <button
-                type="button"
-                className="pdp-btn is-sm"
-                disabled={!history.length}
-                onClick={handleUndoVersion}
-                title="恢复至上一次修改或整稿微调前的版本"
-              >
-                撤销上一版{history.length ? ` (${history.length})` : ""}
-              </button>
+              <>
+                <div className="pdp-seg" role="group" aria-label="结果查看">
+                  <button
+                    type="button"
+                    className={viewMode === "result" ? "is-on" : ""}
+                    onClick={() => setViewMode("result")}
+                  >
+                    优化后
+                  </button>
+                  <button
+                    type="button"
+                    className={viewMode === "compare" ? "is-on" : ""}
+                    onClick={() => setViewMode("compare")}
+                  >
+                    原文对照
+                  </button>
+                </div>
+                {viewMode !== "compare" && (
+                  <div className="pdp-seg" role="group" aria-label="预览视口">
+                    <button
+                      type="button"
+                      className={!phonePreview ? "is-on" : ""}
+                      onClick={() => setPhonePreview(false)}
+                    >
+                      PC
+                    </button>
+                    <button
+                      type="button"
+                      className={phonePreview ? "is-on" : ""}
+                      onClick={() => setPhonePreview(true)}
+                    >
+                      手机
+                    </button>
+                  </div>
+                )}
+                {history.length > 0 && (
+                  <button type="button" className="pdp-btn is-sm" onClick={handleUndoVersion}>
+                    撤销
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"
@@ -662,11 +736,11 @@ export default function ProductAiWorkbenchModal({
 
                 <div className="pdp-stat-strip">
                   <div className="pdp-stat-cell">
-                    <span>正文</span>
-                    <strong>{hasExistingContent ? "已有" : "空白"}</strong>
+                    <span>正文字数</span>
+                    <strong>{detailRichTextLength(existingHtml)} 字</strong>
                   </div>
                   <div className="pdp-stat-cell">
-                    <span>原图</span>
+                    <span>详情图片</span>
                     <strong>{existingImages.length} 张</strong>
                   </div>
                   <div className="pdp-stat-cell">
@@ -683,7 +757,7 @@ export default function ProductAiWorkbenchModal({
 
                 <div className="pdp-field">
                   <div className="pdp-label-row">
-                    <span className="pdp-label">原始资料</span>
+                    <span className="pdp-label">补充资料</span>
                     {materialOpen ? (
                       <button type="button" className="pdp-link-btn" onClick={() => setMaterialOpen(false)}>
                         收起
@@ -697,7 +771,7 @@ export default function ProductAiWorkbenchModal({
                       <textarea
                         id="pdp-extra-input"
                         className="pdp-textarea"
-                        placeholder="粘贴参数、材质、工况或规格说明"
+                        placeholder="如有额外信息请补充，比如规格参数、应用场景、认证资质、交付与售后"
                         value={extraText}
                         onChange={(e) => setExtraText(e.target.value)}
                       />
@@ -736,41 +810,6 @@ export default function ProductAiWorkbenchModal({
                 </div>
 
                 <div className="pdp-field">
-                  <label className="pdp-label" htmlFor="pdp-industry-select">
-                    行业规范
-                  </label>
-                  <select
-                    id="pdp-industry-select"
-                    className="pdp-select"
-                    value={industry}
-                    disabled={source === "ai_ready_optimize" && Boolean(aiReadyContext?.industry) && !payloadError}
-                    onChange={(e) => setIndustry(e.target.value)}
-                  >
-                    {INDUSTRY_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="pdp-field">
-                  <div className="pdp-label-row">
-                    <label className="pdp-label" htmlFor="pdp-keywords-input">
-                      目标关键词
-                    </label>
-                    <span className="pdp-opt">选填</span>
-                  </div>
-                  <input
-                    id="pdp-keywords-input"
-                    className="pdp-input"
-                    placeholder="如：304不锈钢外六角螺栓"
-                    value={keywords}
-                    onChange={(e) => setKeywords(e.target.value)}
-                  />
-                </div>
-
-                <div className="pdp-field">
                   <div className="pdp-label-row">
                     <span className="pdp-label" id="pdp-strategy-label">
                       缺资料时
@@ -799,15 +838,20 @@ export default function ProductAiWorkbenchModal({
                 </div>
 
                 <div className="pdp-more">
-                  <button type="button" className="pdp-more-toggle" onClick={() => setMoreOpen((v) => !v)}>
+                  <button
+                    type="button"
+                    className="pdp-more-toggle"
+                    aria-expanded={moreOpen}
+                    onClick={() => setMoreOpen((v) => !v)}
+                  >
                     <span>更多设置</span>
-                    <span className="pdp-opt">
-                      档案 {activeProfileCount}/6 · {enableWebSearch ? "联网开" : "仅站内"}
-                    </span>
+                    <span className={`pdp-more-caret${moreOpen ? " is-open" : ""}`} aria-hidden="true" />
                   </button>
                   {moreOpen && (
                     <div className="pdp-more-panel">
-                      <div className="pdp-profile-grid">
+                      <div className="pdp-field">
+                        <span className="pdp-label">引用知识画像</span>
+                        <div className="pdp-profile-grid">
                         {profileFields.map((item) => (
                           <label
                             key={item.key}
@@ -826,9 +870,16 @@ export default function ProductAiWorkbenchModal({
                             <span>{item.label}</span>
                           </label>
                         ))}
+                        </div>
                       </div>
-                      <div className="pdp-label-row">
-                        <span className="pdp-label">联网补充</span>
+                      <div className="pdp-label-row is-tip">
+                        <span className="pdp-label-with-tip">
+                          <span className="pdp-label">联网搜索</span>
+                          <span className="pdp-tip-mark" aria-hidden="true">?</span>
+                        </span>
+                        <span className="pdp-tip-bubble" role="tooltip">
+                          按产品名与型号联网查找同类或相同产品，提炼行业必填参数维度、公共工作原理、执行标准与采购选型 FAQ 辅助成稿。
+                        </span>
                         <button
                           type="button"
                           role="switch"
@@ -869,18 +920,9 @@ export default function ProductAiWorkbenchModal({
               <>
                 <div className="pdp-status-strip">
                   <div className="pdp-status-tags">
-                    <span className="pdp-mini-pill is-blue">
-                      行业规范：{draftMeta?.industryName || industry}
-                    </span>
                     <span className="pdp-mini-pill">
                       {strategy === "honest_placeholder" ? "留白待补" : "先写通用"}
                     </span>
-                    {draftMeta?.keptImageCount > 0 && (
-                      <span className="pdp-mini-pill is-blue">
-                        已保留全部 {draftMeta.keptImageCount} 张原图
-                        {draftMeta.optimizedAltCount > 0 ? ` · 补全 ${draftMeta.optimizedAltCount} 处图片说明` : ""}
-                      </span>
-                    )}
                     {qualifiedCount > 0 && (
                       <span className="pdp-mini-pill is-blue">
                         AI Ready {qualifiedCount} 个合格模块保持原样
@@ -903,7 +945,7 @@ export default function ProductAiWorkbenchModal({
 
                 {draftMeta?.webSearchFallback && (
                   <div className="pdp-banner is-amber">
-                    <span>联网补充超时，已按站内资料生成。</span>
+                    <span>联网搜索超时，已按已有资料写作。</span>
                   </div>
                 )}
 
@@ -916,7 +958,53 @@ export default function ProductAiWorkbenchModal({
                   </div>
                 )}
 
-                <div className="pdp-canvas-scroll">
+                <div className={`pdp-canvas-scroll${phonePreview && viewMode !== "compare" ? " is-phone" : ""}`}>
+                  {viewMode === "compare" ? (
+                    <div className="pdp-compare-grid">
+                      <div className="pdp-compare-col">
+                        <div className="pdp-compare-head">优化前原文</div>
+                        <div className="pdp-compare-label">产品名称</div>
+                        <div className="pdp-compare-value">{productName || "—"}</div>
+                        <div className="pdp-compare-label">产品概述</div>
+                        <div className="pdp-compare-value">{existingSummary || "—"}</div>
+                        <div className="pdp-compare-label">产品详情</div>
+                        <div
+                          className="pdp-compare-html"
+                          dangerouslySetInnerHTML={{ __html: existingHtml || "<p>—</p>" }}
+                        />
+                      </div>
+                      <div className="pdp-compare-col is-ai">
+                        <div className="pdp-compare-head is-ai">优化后</div>
+                        <div className="pdp-compare-label">产品名称</div>
+                        <div className="pdp-compare-value">{draftTitle || "—"}</div>
+                        <div className="pdp-compare-label">产品概述</div>
+                        <div className="pdp-compare-value">{draftSummary || "—"}</div>
+                        <div className="pdp-compare-label">产品详情</div>
+                        <div
+                          className="pdp-compare-html"
+                          dangerouslySetInnerHTML={{ __html: liveHtml || "<p>—</p>" }}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                  <div className="pdp-canvas-inner">
+                  {isViewingV0 ? (
+                    <>
+                      <section className="pdp-summary-card">
+                        <div className="pdp-summary-head"><strong>产品名称</strong></div>
+                        <input className="pdp-input" value={productName} readOnly />
+                      </section>
+                      <section className="pdp-summary-card">
+                        <div className="pdp-summary-head"><strong>产品概述</strong></div>
+                        <textarea value={existingSummary} readOnly />
+                      </section>
+                      <section className="pdp-rich-card">
+                        <div className="pdp-rich-toolbar"><strong>产品详情</strong></div>
+                        <div className="pdp-compare-html" dangerouslySetInnerHTML={{ __html: existingHtml || "<p>—</p>" }} />
+                      </section>
+                    </>
+                  ) : (
+                  <>
                   <section className="pdp-summary-card">
                     <div className="pdp-summary-head">
                       <strong>产品名称</strong>
@@ -992,48 +1080,36 @@ export default function ProductAiWorkbenchModal({
                       onClick={handleEditorClick}
                     />
                   </section>
+                  </>
+                  )}
+                  </div>
+                  )}
                 </div>
 
-                {/* 底部整稿对话微调条（不做单模块选中局部微调） */}
                 <div className="pdp-refine-bar">
-                  <div className="pdp-version-row">
-                    <span className="pdp-quick-label">版本</span>
-                    <div className="pdp-version-list" role="tablist" aria-label="AI 整稿版本">
-                      {versions.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={versionAligned && item.id === activeVersionId}
-                          className={`pdp-version-chip${versionAligned && item.id === activeVersionId ? " is-on" : ""}`}
-                          title={`${item.label} · ${item.instruction}`}
-                          onClick={() => switchVersion(item)}
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
-                    {!versionAligned && <span className="pdp-version-hint">手改未记版本</span>}
-                  </div>
                   <div className="pdp-quick-row">
                     <span className="pdp-quick-label">微调</span>
-                    {QUICK_REFINES.map((item) => (
-                      <button
-                        key={item}
-                        type="button"
-                        className="pdp-quick-chip"
-                        disabled={refineBusy}
-                        onClick={() => triggerGlobalRefine(item, "quick_action")}
-                      >
-                        {item}
-                      </button>
-                    ))}
+                    {QUICK_REFINES.map((item) => {
+                      const picked = refineInput.split(/[；;]/).map((part) => part.trim()).includes(item);
+                      return (
+                        <button
+                          key={item}
+                          type="button"
+                          className={`pdp-quick-chip${picked ? " is-on" : ""}`}
+                          disabled={refineBusy || isViewingV0}
+                          onClick={() => fillRefineInput(item)}
+                        >
+                          {item}
+                        </button>
+                      );
+                    })}
                   </div>
                   <div className="pdp-refine-input-row">
                     <input
+                      ref={refineInputRef}
                       value={refineInput}
-                      disabled={refineBusy}
-                      placeholder="输入微调要求"
+                      disabled={refineBusy || isViewingV0}
+                      placeholder={isViewingV0 ? "正在看原文，切回优化后再微调" : "输入微调要求"}
                       onChange={(e) => setRefineInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") triggerGlobalRefine(refineInput, "custom_input");
@@ -1042,10 +1118,10 @@ export default function ProductAiWorkbenchModal({
                     <button
                       type="button"
                       className="pdp-btn"
-                      disabled={refineBusy || !refineInput.trim()}
+                      disabled={refineBusy || isViewingV0 || !refineInput.trim()}
                       onClick={() => triggerGlobalRefine(refineInput, "custom_input")}
                     >
-                      {refineBusy ? "微调中…" : "微调整稿"}
+                      {refineBusy ? "微调中…" : "微调"}
                     </button>
                   </div>
                 </div>
@@ -1058,6 +1134,22 @@ export default function ProductAiWorkbenchModal({
         {/* Footer */}
         <footer className="pdp-modal-foot">
           <div className="pdp-foot-note">
+            <div
+              className="pdp-suite-bar"
+              title="产品详情生成、FAQ生成与客户案例生成共享同一套知识画像与 AI 内容生成能力"
+            >
+              <span className="pdp-fixed-dots" aria-hidden="true">
+                <i />
+                <i />
+              </span>
+              <span className="pdp-suite-label">AI 内容生成</span>
+              <span className="pdp-suite-sep">·</span>
+              <span className="pdp-suite-item is-current">产品详情</span>
+              <span className="pdp-suite-sep">/</span>
+              <span className="pdp-suite-item">FAQ</span>
+              <span className="pdp-suite-sep">/</span>
+              <span className="pdp-suite-item">客户案例</span>
+            </div>
             <button
               type="button"
               className="pdp-link-btn"

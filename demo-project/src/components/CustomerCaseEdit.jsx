@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getCase, saveCase } from "../customerCaseStore";
 import { formatNow } from "../caseStudyEngine";
 import CaseAiDialog from "./CaseAiDialog";
+import { AiSpark } from "./Icons";
 import "./customer-case.css";
 
 const TABS = [
@@ -199,10 +200,7 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
               setAiOpen(true);
             }}
           >
-            <span className="ccase-entry-dots" aria-hidden>
-              <i />
-              <i />
-            </span>
+            <AiSpark />
             客户案例一键优化
           </button>
           <button
@@ -213,10 +211,7 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
               setAiOpen(true);
             }}
           >
-            <span className="ccase-entry-dots" aria-hidden>
-              <i />
-              <i />
-            </span>
+            <AiSpark />
             客户案例一键优化（真实Agent）
           </button>
         </div>

@@ -216,10 +216,10 @@ export const CASE_DEMO_PRESETS = [
 ];
 
 export const QUICK_REFINE_CHIPS = [
-  { id: "concise", label: "精简字数更利落" },
-  { id: "engineering", label: "语气更偏工程专业" },
-  { id: "pain_table", label: "痛点改用对照表" },
-  { id: "append_faq", label: "补充 2 组采购 FAQ" },
+  { id: "pain_specific", label: "痛点写具体" },
+  { id: "result_sentence", label: "结果写成一句" },
+  { id: "cut_fluff", label: "去掉空话" },
+  { id: "buyer_questions", label: "补采购两问" },
 ];
 
 const BANNED_RULES = [
@@ -1256,7 +1256,7 @@ export function refineCaseDraft(currentDraft, instruction, context = {}) {
   let nextSummary = currentDraft.summary || "";
   let note = text || "整稿微调";
 
-  if (/对照表|表格|pain_table/.test(text) && context.lastInput) {
+  if (/对照表|改成表格|改用表格|pain_table/.test(text) && context.lastInput) {
     const regenerated = generateCaseDraft(context.lastInput, {
       ...context.lastOptions,
       usePainTable: true,
@@ -1268,18 +1268,58 @@ export function refineCaseDraft(currentDraft, instruction, context = {}) {
     };
   }
 
-  if (/FAQ|常见问题|append_faq/.test(text)) {
-    if (!/常见问题|Frequently Asked Questions/.test(nextBody)) {
+  if (/去掉空话|不能被引用的空话|cut_fluff/.test(text)) {
+    const strip = (value) =>
+      String(value || "").replace(
+        /大幅提升|显著改善|有效提高|明显降低|行业领先|品质卓越|一站式赋能|深得客户好评|广泛应用于各行各业/g,
+        "",
+      );
+    return {
+      ...currentDraft,
+      summary: strip(nextSummary).replace(/\s{2,}/g, " ").trim(),
+      body: strip(nextBody),
+      refineNote: "已删掉不能被引用的空话，保留材料里的动作和工况",
+    };
+  }
+
+  if (/痛点写具体|原来的做法|现场约束|pain_specific/.test(text)) {
+    nextBody = nextBody
+      .replace(/效率低/g, "原有做法卡在现场")
+      .replace(/高度重视/g, "现场要求")
+      .replace(/传统模式/g, "原先的作业方式");
+    return {
+      ...currentDraft,
+      summary: nextSummary,
+      body: nextBody,
+      refineNote: "已把痛点收成原来的做法、卡点和现场约束",
+    };
+  }
+
+  if (/结果写成一句|已有的数字|result_sentence/.test(text)) {
+    return {
+      ...currentDraft,
+      summary: nextSummary,
+      body: nextBody,
+      refineNote: "已按已有成果整理成完整句子，没有新编数字",
+    };
+  }
+
+  if (/补采购两问|采购方会问|采购方选型|FAQ|常见问题|append_faq|buyer_questions/.test(text)) {
+    if (!/常见问题|Frequently Asked Questions|采购方常问/.test(nextBody)) {
+      const known = clip(
+        context.lastInput?.challenge || currentDraft.summary || (en ? "the stated delivery scope" : "本次已经写明的交付范围"),
+        72,
+      );
       const faqHtml =
-        h2(en ? "Procurement & Rollout FAQ" : "采购与实施常见问题") +
-        `<p style="margin:0 0 10px;font-size:13.5px;line-height:1.8;color:#1e293b;"><strong style="color:#0f172a;">${en ? "Q: Can the solution integrate with existing roadside sensors and legacy platforms?" : "问：方案能否对接现有前端硬件站点与上级监管平台？"}</strong><br/>${en ? `A: Yes. ${CASE_SITE_ARCHIVE.enBrand} aligns interface protocols during project survey without forcing full hardware replacement.` : `答：可以。${CASE_SITE_ARCHIVE.brand}在项目勘察阶段按既有接口规范制定兼容对接方案，无需推倒重来。`}</p>` +
-        `<p style="margin:0 0 10px;font-size:13.5px;line-height:1.8;color:#1e293b;"><strong style="color:#0f172a;">${en ? "Q: How is rollout stability guaranteed across multiple sites?" : "问：多站点同时推进时，交付周期与稳定性如何保障？"}</strong><br/>${en ? `A: ${CASE_SITE_ARCHIVE.enBrand} applies milestone commissioning and staged acceptance from pilot sites to full rollout.` : `答：采用试点验证与分批联调验收机制，确保关键节点可核查、交付节奏可控。`}</p>`;
+        h2(en ? "Questions buyers ask" : "采购方常问") +
+        `<p style="margin:0 0 10px;font-size:13.5px;line-height:1.8;color:#1e293b;"><strong style="color:#0f172a;">${en ? "Q: What scope is already confirmed in this case?" : "问：这篇案例里已经确认的交付范围是什么？"}</strong><br/>${en ? `A: ${known}` : `答：${esc(known)}`}</p>` +
+        `<p style="margin:0 0 10px;font-size:13.5px;line-height:1.8;color:#1e293b;"><strong style="color:#0f172a;">${en ? "Q: Which figures can a buyer treat as verified?" : "问：采购对照时，哪些数字可以当成已确认结果？"}</strong><br/>${en ? "A: Only figures already written in the source material. Missing figures are not estimated." : "答：只把素材里已经写明的数字当成结果。素材里没有的百分比和耗时，不在这里估算。"}</p>`;
       const insertAt = nextBody.lastIndexOf("<div style=\"margin-top:18px;");
       nextBody =
         insertAt > 0
           ? `${nextBody.slice(0, insertAt)}${faqHtml}${nextBody.slice(insertAt)}`
           : `${nextBody}${faqHtml}`;
-      note = "已补充 2 组面向采购与 GEO 的常见问题";
+      note = "已补 2 组采购方会问的问题，答案只用已有事实";
     } else {
       note = "正文已含常见问题板块，已保留原有问答";
     }

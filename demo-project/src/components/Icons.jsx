@@ -159,3 +159,20 @@ export function Icon({ name, size = 16, color = "currentColor", className = "" }
       return null;
   }
 }
+
+/** AI 入口共用的星火标记：主星加一颗小星，14px 下仍能认出是生成，而不是两个圆点。 */
+export function AiSpark({ size = 14 }) {
+  return (
+    <svg
+      className="ai-spark"
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d="M6.35 0.7 7.22 5.95 12.5 6.82 7.22 7.7 6.35 12.95 5.48 7.7 0.2 6.82 5.48 5.95Z" />
+      <path d="M12.65 1.05 13.12 2.5 14.58 2.98 13.12 3.45 12.65 4.9 12.18 3.45 10.72 2.98 12.18 2.5Z" />
+    </svg>
+  );
+}
