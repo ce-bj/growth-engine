@@ -18,6 +18,7 @@ from .tools import (
     compile_and_validate_case,
     fetch_case_context,
     get_case_draft_state,
+    query_knowledge_profile,
     web_search_industry_context,
 )
 
@@ -47,6 +48,7 @@ def build_agent(model_name: str | None = None, middlewares: list | None = None) 
     toolkit = Toolkit(
         tools=[
             FunctionTool(fetch_case_context),
+            FunctionTool(query_knowledge_profile),
             FunctionTool(web_search_industry_context),
             FunctionTool(compile_and_validate_case),
             FunctionTool(get_case_draft_state),

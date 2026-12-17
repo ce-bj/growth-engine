@@ -1414,6 +1414,14 @@
 .ready-phase span {font-size:12px;color:#6b7280}
 .ready-phase button {appearance:none;height:32px;padding:0 14px;font-size:13px;font-weight:500;color:#4b5563;cursor:pointer;background:#fff;border:1px solid #e5e7eb;border-radius:8px}
 .ready-phase button.is-on {color:#1d4ed8;background:#eff6ff;border-color:#bfdbfe}
+.ignore-dialog.empty-block-dialog {width:min(520px, 100%)}
+.ignore-dialog .empty-block-copy {margin:10px 0 0;font-size:13px;line-height:1.6;color:#374151}
+.ignore-dialog .empty-page-list {margin:8px 0 0;padding:0;list-style:none}
+.ignore-dialog .empty-page-list li {margin-top:6px;padding:8px 10px;font-size:13px;line-height:1.5;color:#111827;background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px}
+.empty-gate-mock {margin:0 0 12px;padding:8px 12px;background:#f8fafc;border:1px dashed #d1d5db;border-radius:8px}
+.empty-gate-mock summary {font-size:12px;color:#6b7280;cursor:pointer}
+.empty-gate-mock > p {margin:8px 0 0;font-size:12px;line-height:1.5;color:#6b7280}
+.empty-gate-mock .see-mock {margin:8px 0 0}
 .ai-ready .see-mock {display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
 .ai-ready .see-mock span {font-size:12px;color:#6b7280}
 .ai-ready .see-mock button {padding:4px 10px;font-size:12px;color:#4b5563;cursor:pointer;background:#fff;border:1px solid #e5e7eb;border-radius:999px}

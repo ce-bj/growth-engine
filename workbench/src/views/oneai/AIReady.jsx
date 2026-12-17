@@ -1022,6 +1022,34 @@ const ACTION_LINKS = {
   'trust-case': 'https://new2024062018064084554.fastindexs.com/npmanager/lowcode/np/app/60003/1817967681753530368?instance=NEW2024062018064084554',
 }
 
+const CERT_EMPTY_PAGES = [
+  { name: '荣誉资质', url: '/certifications' },
+  { name: '荣誉资质详情', url: '/certifications/detail' },
+]
+
+function EmptyPageMock({ published, pagesRemoved, onPublished, onTogglePages }) {
+  return (
+    <details className="empty-gate-mock">
+      <summary>原型 · 资质证书空页面校验数据（只影响资质证书点忽略时的判断）</summary>
+      <p>已发布数据只算此刻后台已发布条数，草稿不算。页面按配置服务返回的未删除页面判断，地址以接口为准；下面用安装后的默认地址演示，详情页需要单独删除。</p>
+      <div className="see-mock" role="group" aria-label="资质证书空页面校验">
+        <span>
+          荣誉资质 · 已发布 {published} 条 · 页面{pagesRemoved ? '已删除' : '已绑定'}
+        </span>
+        <button type="button" className={published === 0 ? 'is-on' : ''} onClick={() => onPublished(0)}>
+          已发布 0 条
+        </button>
+        <button type="button" className={published > 0 ? 'is-on' : ''} onClick={() => onPublished(1)}>
+          已发布 1 条
+        </button>
+        <button type="button" className={pagesRemoved ? 'is-on' : ''} onClick={onTogglePages}>
+          {pagesRemoved ? '恢复绑定页面' : '删除绑定页面'}
+        </button>
+      </div>
+    </details>
+  )
+}
+
 function presentFaqItem(item, faqs, faqNote) {
   if (item.id !== 'readable-faq') return item
   const plan = planFaqGenerate(faqs, 'ready')
@@ -1944,6 +1972,9 @@ export default function AIReady({ focusKey, focusStamp }) {
   const [ignoreNote, setIgnoreNote] = useState('')
   const [ignoreError, setIgnoreError] = useState(false)
   const [ignoreReasons, setIgnoreReasons] = useState({})
+  const [certPublished, setCertPublished] = useState(0)
+  const [certPagesRemoved, setCertPagesRemoved] = useState(false)
+  const [emptyBlock, setEmptyBlock] = useState(null)
   const [contentChanges, setContentChanges] = useState({})
   const checkRef = useRef(null)
   const brandRef = useRef(null)
@@ -1953,6 +1984,12 @@ export default function AIReady({ focusKey, focusStamp }) {
   const contentScanOn = useRef(false)
   const pdpBase = useRef(pdpSignature(getPdpReadyState()))
   const faqBase = useRef(faqSignature(getFaqs()))
+
+  function gateBlock(item) {
+    if (item?.id !== 'trust-cert') return null
+    if (certPublished > 0 || certPagesRemoved) return null
+    return { appName: '荣誉资质', pages: CERT_EMPTY_PAGES }
+  }
 
   function markContentChange(id) {
     if (!id || contentScanOn.current) return
@@ -2182,6 +2219,11 @@ export default function AIReady({ focusKey, focusStamp }) {
   }, [scan])
 
   function openIgnore(item) {
+    const block = gateBlock(item)
+    if (block) {
+      setEmptyBlock(block)
+      return
+    }
     setIgnoreType('keep')
     setIgnoreNote('')
     setIgnoreError(false)
@@ -2190,6 +2232,12 @@ export default function AIReady({ focusKey, focusStamp }) {
 
   function confirmIgnore() {
     if (!ignoreAsk) return
+    const block = gateBlock(ignoreAsk)
+    if (block) {
+      setIgnoreAsk(null)
+      setEmptyBlock(block)
+      return
+    }
     if (ignoreType === 'other' && !ignoreNote.trim()) {
       setIgnoreError(true)
       return
@@ -2289,6 +2337,12 @@ export default function AIReady({ focusKey, focusStamp }) {
             </span>
           }
         />
+        <EmptyPageMock
+          published={certPublished}
+          pagesRemoved={certPagesRemoved}
+          onPublished={setCertPublished}
+          onTogglePages={() => setCertPagesRemoved((current) => !current)}
+        />
         {sections.map((section) => (
           <OptimizeSection
             key={section.code}
@@ -2349,6 +2403,27 @@ export default function AIReady({ focusKey, focusStamp }) {
                 }}
               >
                 确认重检
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {emptyBlock ? (
+        <div className="ignore-mask" onClick={() => setEmptyBlock(null)}>
+          <div className="ignore-dialog empty-block-dialog" role="dialog" aria-modal="true" aria-label="暂不可忽略" onClick={(event) => event.stopPropagation()}>
+            <h3>暂不可忽略</h3>
+            <div className="empty-block-copy">检测到「{emptyBlock.appName}」后台暂无已发布内容，但设计器中仍绑定了以下前台页面：</div>
+            <ul className="empty-page-list">
+              {emptyBlock.pages.map((page) => (
+                <li key={page.url}>
+                  {page.name}（{page.url}）
+                </li>
+              ))}
+            </ul>
+            <div className="empty-block-copy">为避免网站上线后出现空页面，请先在后台补充并发布内容，或联系设计师删除以上页面后再操作忽略。</div>
+            <div className="ignore-actions">
+              <button type="button" className="is-primary" onClick={() => setEmptyBlock(null)}>
+                我知道了
               </button>
             </div>
           </div>

@@ -90,7 +90,6 @@ export default function CaseAiDialog({
   source = null,
   onClose,
   onCommit,
-  onApply,
   onOpenCase,
   engine = "local",
 }) {
@@ -123,11 +122,8 @@ export default function CaseAiDialog({
   const [draft, setDraft] = useState(null);
   const [versions, setVersions] = useState([]);
   const [activeVersionId, setActiveVersionId] = useState("");
-  const [history, setHistory] = useState([]);
   const [viewMode, setViewMode] = useState("result"); // 'result' | 'compare'
   const [phonePreview, setPhonePreview] = useState(false);
-  const [seoOpen, setSeoOpen] = useState(false);
-  const [tagInput, setTagInput] = useState("");
   const [refineInput, setRefineInput] = useState("");
   const [refineBusy, setRefineBusy] = useState(false);
   const [refineNotice, setRefineNotice] = useState("");
@@ -241,11 +237,8 @@ export default function CaseAiDialog({
     setDraft(null);
     setVersions([]);
     setActiveVersionId("");
-    setHistory([]);
     setViewMode("result");
     setPhonePreview(false);
-    setSeoOpen(false);
-    setTagInput("");
     setRefineInput("");
     setRefineBusy(false);
     setRefineNotice("");
@@ -544,9 +537,7 @@ export default function CaseAiDialog({
           setDraft(result);
           setVersions(initVersions);
           setActiveVersionId("v1");
-          setHistory([]);
           setViewMode("result");
-          setSeoOpen(false);
           setPhase("ready");
           setModelNote(data.modelNote || modelNote);
           const hint = data.missingHints?.[0]?.tip;
@@ -659,9 +650,7 @@ export default function CaseAiDialog({
         });
         setVersions(initVersions);
         setActiveVersionId("v1");
-        setHistory([]);
         setViewMode("result");
-        setSeoOpen(false);
         setPhase("ready");
 
         trackCaseAiEvent("case_ai_generate_success", {
@@ -674,23 +663,6 @@ export default function CaseAiDialog({
       }, 300 * steps.length + 220),
     );
     timersRef.current = nextTimers;
-  }
-
-  function snapshotCurrent() {
-    if (!draft) return null;
-    const latestBody = isViewingV0
-      ? draft.body
-      : editorRef.current?.innerHTML || draft.body;
-    return {
-      title: draft.title,
-      summary: draft.summary,
-      body: latestBody,
-      seoTitle: draft.seoTitle,
-      keywords: draft.keywords,
-      seoDesc: draft.seoDesc,
-      tags: [...(draft.tags || [])],
-      activeVersionId,
-    };
   }
 
   function handleSelectVersion(version) {
@@ -730,8 +702,6 @@ export default function CaseAiDialog({
   function handleQuickRefine(instruction) {
     const text = String(instruction || refineInput).trim();
     if (!text || !draft || refineBusy) return;
-    const snap = snapshotCurrent();
-    if (snap) setHistory((prev) => [...prev, snap].slice(-8));
 
     if (realAgent) {
       setRefineBusy(true);
@@ -800,7 +770,6 @@ export default function CaseAiDialog({
             },
           ]);
           setActiveVersionId(nextId);
-          setViewMode("result");
           setRefineInput("");
           setModelNote(data.modelNote || modelNote);
           setRefineNotice(
@@ -858,7 +827,6 @@ export default function CaseAiDialog({
       setDraft(refined);
       setVersions((prev) => [...prev, nextVer]);
       setActiveVersionId(nextId);
-      setViewMode("result");
       setRefineInput("");
       setRefineBusy(false);
       setActivityLines(lines);
@@ -869,25 +837,6 @@ export default function CaseAiDialog({
         version: nextLabel,
       });
     }, 900));
-  }
-
-  function handleUndo() {
-    if (!history.length || !draft) return;
-    const prevSnap = history[history.length - 1];
-    setHistory((list) => list.slice(0, -1));
-    syncedTokenRef.current = "";
-    setDraft((prev) => ({
-      ...prev,
-      title: prevSnap.title,
-      summary: prevSnap.summary,
-      body: prevSnap.body,
-      seoTitle: prevSnap.seoTitle,
-      keywords: prevSnap.keywords,
-      seoDesc: prevSnap.seoDesc,
-      tags: [...prevSnap.tags],
-    }));
-    setActiveVersionId(prevSnap.activeVersionId || "v1");
-    setRefineNotice("已撤销上一版");
   }
 
   function buildCommitPayload(status) {
@@ -925,22 +874,8 @@ export default function CaseAiDialog({
       tier: draft.tier,
       saved_id: saved?.id || source?.id || "",
     });
-    setCommitted({ status, savedId: saved?.id || source?.id || "" });
-  }
-
-  function handleApplyToEditor() {
-    const payload = buildCommitPayload("applied");
-    if (!payload) return;
-    if (onApply) {
-      onApply(payload);
-    } else {
-      onCommit?.(payload, "applied");
-    }
-    trackCaseAiEvent("case_ai_apply_editor", {
-      trace_id: draft.traceId,
-      biz_id: source?.id || "",
-    });
-    setCommitted({ status: "applied", savedId: source?.id || "" });
+    if (saved === null) return;
+    onClose?.();
   }
 
   function handleContinueNext() {
@@ -952,25 +887,8 @@ export default function CaseAiDialog({
     setProductOpen(false);
     setDraft(null);
     setVersions([]);
-    setHistory([]);
     setCommitted(null);
     setRefineNotice("");
-  }
-
-  function addTag() {
-    const t = tagInput.trim();
-    if (!t || !draft) return;
-    if ((draft.tags || []).includes(t)) {
-      setTagInput("");
-      return;
-    }
-    setDraft({ ...draft, tags: [...(draft.tags || []), t] });
-    setTagInput("");
-  }
-
-  function removeTag(tag) {
-    if (!draft) return;
-    setDraft({ ...draft, tags: (draft.tags || []).filter((item) => item !== tag) });
   }
 
   function hasUnsavedInput() {
@@ -1092,11 +1010,6 @@ export default function CaseAiDialog({
                     </button>
                   ))}
                 </div>
-                <span
-                  className={`ccw-tier-pill${draft.tier === "A_FULL_SIX_ELEMENTS" ? " is-a" : ""}`}
-                >
-                  {draft.tier === "A_FULL_SIX_ELEMENTS" ? "A 档六要素" : "B 档极简稿"}
-                </span>
               </>
             )}
           </div>
@@ -1156,11 +1069,6 @@ export default function CaseAiDialog({
                     </button>
                   </div>
                 )}
-                {history.length > 0 && (
-                  <button type="button" className="ccw-ghost-btn" onClick={handleUndo}>
-                    撤销
-                  </button>
-                )}
               </>
             )}
 
@@ -1183,16 +1091,12 @@ export default function CaseAiDialog({
                 <div className="ccw-form-stack">
                   <div className="ccw-stat-strip">
                     <div className="ccw-stat-cell">
-                      <span className="ccw-stat-k">正文</span>
+                      <span className="ccw-stat-k">详情正文</span>
                       <strong className="ccw-stat-v">{diagnosis?.wordCount || 0} 字</strong>
                     </div>
                     <div className="ccw-stat-cell">
-                      <span className="ccw-stat-k">原图</span>
+                      <span className="ccw-stat-k">详情图片</span>
                       <strong className="ccw-stat-v">{existingImages.length} 张</strong>
-                    </div>
-                    <div className="ccw-stat-cell">
-                      <span className="ccw-stat-k">分类</span>
-                      <strong className="ccw-stat-v">{source?.categories?.[0] || "未分类"}</strong>
                     </div>
                   </div>
 
@@ -1818,7 +1722,9 @@ export default function CaseAiDialog({
                       </div>
                     </div>
                     <div className="ccw-compare-col is-ai">
-                      <div className="ccw-compare-head is-ai">优化后</div>
+                      <div className="ccw-compare-head is-ai">
+                        {versions.find((ver) => ver.id === activeVersionId)?.label || "优化后"}
+                      </div>
                       <div className="ccw-preview-field">
                         <span>案例名称</span>
                         <div className="ccw-compare-value">{draft.title || "—"}</div>
@@ -1866,99 +1772,6 @@ export default function CaseAiDialog({
                         suppressContentEditableWarning
                       />
                     </div>
-
-                    {/* 真实 Agent 一期不生成 SEO；本地原型仍保留 */}
-                    {!realAgent && (
-                    <div className="ccw-seo-box">
-                      <button
-                        type="button"
-                        className="ccw-seo-toggle"
-                        onClick={() => setSeoOpen((v) => !v)}
-                      >
-                        <span>
-                          <strong>SEO 与标签</strong>
-                          <small>
-                            关键词{" "}
-                            {draft.keywords
-                              ? draft.keywords.split(/[，,]/).filter(Boolean).length
-                              : 0}{" "}
-                            · 标签 {(draft.tags || []).length}
-                          </small>
-                        </span>
-                        <span>{seoOpen ? "收起 ▴" : "编辑 ▾"}</span>
-                      </button>
-                      {seoOpen && (
-                        <div className="ccw-seo-fields">
-                          <div className="ccw-grid-2">
-                            <label className="ccw-seo-field">
-                              <span>SEO 标题</span>
-                              <input
-                                className="ccw-input"
-                                value={draft.seoTitle || ""}
-                                disabled={isViewingV0}
-                                onChange={(e) =>
-                                  setDraft({ ...draft, seoTitle: e.target.value })
-                                }
-                              />
-                            </label>
-                            <label className="ccw-seo-field">
-                              <span>SEO 关键词</span>
-                              <input
-                                className="ccw-input"
-                                value={draft.keywords || ""}
-                                disabled={isViewingV0}
-                                onChange={(e) =>
-                                  setDraft({ ...draft, keywords: e.target.value })
-                                }
-                              />
-                            </label>
-                          </div>
-                          <label className="ccw-seo-field">
-                            <span>SEO 描述</span>
-                            <textarea
-                              className="ccw-textarea"
-                              rows={2}
-                              value={draft.seoDesc || ""}
-                              disabled={isViewingV0}
-                              onChange={(e) =>
-                                setDraft({ ...draft, seoDesc: e.target.value })
-                              }
-                            />
-                          </label>
-                          <div className="ccw-tags-row">
-                            {(draft.tags || []).map((t) => (
-                              <span key={t} className="ccw-tag-chip">
-                                {t}
-                                {!isViewingV0 && (
-                                  <button
-                                    type="button"
-                                    aria-label={`删除标签 ${t}`}
-                                    onClick={() => removeTag(t)}
-                                  >
-                                    ×
-                                  </button>
-                                )}
-                              </span>
-                            ))}
-                            {!isViewingV0 && (
-                              <input
-                                className="ccw-tag-add"
-                                value={tagInput}
-                                placeholder="+ 标签回车"
-                                onChange={(e) => setTagInput(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    addTag();
-                                  }
-                                }}
-                              />
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                    )}
                   </div>
                 )}
               </div>
@@ -2051,13 +1864,6 @@ export default function CaseAiDialog({
                         onClick={() => handleCommit("draft")}
                       >
                         仅保存为草稿
-                      </button>
-                      <button
-                        type="button"
-                        className="ccw-btn is-primary"
-                        onClick={handleApplyToEditor}
-                      >
-                        应用到当前编辑页
                       </button>
                       <button
                         type="button"

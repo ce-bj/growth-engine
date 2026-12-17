@@ -11,6 +11,7 @@ from agentscope.message import Base64Source, DataBlock, TextBlock, URLSource, Us
 
 from .agent import build_agent
 from .catalog import archive_text, product_lines
+from .tools import knowledge_profile_l2_text
 from .config import VISION_MODEL, active_model, model_note
 from .guardrail import find_companies, normalize_ast
 from .prompts import SYSTEM_PROMPT
@@ -87,7 +88,7 @@ def build_turn(payload: dict[str, Any]) -> TurnContext:
     anonymous = str(form.get("anonymityMode") or "anonymous") != "public"
     display = str(form.get("customerDisplayName") or "").strip()
     product_ids = [str(x) for x in (form.get("productIds") or []) if x][:3]
-    archive = archive_text(enabled, english=english)
+    archive = archive_text(enabled, english=english) if english else knowledge_profile_l2_text(enabled)
     products = product_lines(product_ids or None)
 
     images: dict[str, dict[str, str]] = {}

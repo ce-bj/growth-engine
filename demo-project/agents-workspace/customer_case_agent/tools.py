@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""客户案例 Agent 的四个工具。校验和编译在进程内完成，不交给模型写 HTML。"""
+"""客户案例 Agent 的工具。校验和编译在进程内完成，不交给模型写 HTML。"""
 from __future__ import annotations
 
 import json
@@ -42,6 +42,185 @@ def remember(trace_id: str, payload: dict[str, Any]) -> None:
 
 def recall(trace_id: str) -> dict[str, Any] | None:
     return _STORE.get(trace_id)
+
+
+# 本地验证用的知识画像。结构与知识库「知识画像 AI 总结」的输出一致。
+# 测试和生产改为携带同样的入参请求知识画像查询接口，出参仍是这份结构。
+_LOCAL_KNOWLEDGE_PROFILE: list[dict[str, Any]] = [
+    {
+        "fieldId": "company_name",
+        "status": "ready",
+        "value": "中交智运科技有限公司",
+        "sources": [{"title": "公司信息", "quote": "中交智运科技有限公司，2009 年成立于重庆"}],
+        "missingParts": ["资料未写统一社会信用代码"],
+    },
+    {
+        "fieldId": "brand_name",
+        "status": "ready",
+        "value": "中文品牌：中交智运\n英文品牌：ZJZY ITS",
+        "sources": [{"title": "品牌", "quote": "对外品牌统一为「中交智运」"}],
+        "missingParts": ["资料未写注册商标号"],
+    },
+    {
+        "fieldId": "company_profile",
+        "status": "ready",
+        "value": (
+            "中交智运科技有限公司于 2009 年成立于重庆，对外品牌为「中交智运」。"
+            "公司面向省市县交通运输局、公路事业发展中心和高速公路运营单位，交付智慧交运与智慧路网系统。\n"
+            "买方主要是交通运输主管部门和公路管养单位。业务从货运治超、营运车辆监管，延伸到公路管养、农村公路、航道、公交出租，以及桥隧结构监测。\n"
+            "交付方式是省市县多级部署，外场称重等站点接入，并做驻场联调。方案咨询电话 400-800-1960。"
+        ),
+        "sources": [
+            {
+                "title": "公司信息",
+                "quote": "2009 年成立于重庆，面向交通运输主管部门与公路管养单位交付智慧交运与智慧路网系统",
+            }
+        ],
+        "missingParts": ["资料未写办公地址", "资料未写人员规模"],
+    },
+    {
+        "fieldId": "certificates",
+        "status": "ready",
+        "value": "已确认资质：CMMI 3 级；信息系统建设和服务能力 CS3；ISO 9001。",
+        "sources": [{"title": "资质证书", "quote": "CMMI 3 级、信息系统建设和服务能力 CS3、ISO 9001"}],
+        "missingParts": ["资料未写证书编号和有效期"],
+    },
+    {
+        "fieldId": "brand_tone",
+        "status": "ready",
+        "value": (
+            "对外只使用「中交智运」。语气面向政企和工程采购，专业、克制。\n"
+            "介绍公司和案例时写清买方、工况、产品名称和已经发生的交付，不把公司介绍写成口号，也不用无法核对的增幅代替事实。"
+        ),
+        "sources": [{"title": "品牌", "quote": "表述专业克制，面向政企与工程采购"}],
+        "missingParts": ["资料未写品牌口号"],
+    },
+    {
+        "fieldId": "main_business",
+        "status": "ready",
+        "value": (
+            "非现场治超：面向交通运输综合执法，交付不停车称重超限检测、北斗动态终端核验、大件运输许可比对和源头企业电子围栏。\n"
+            "营运车辆监管：面向重点营运车辆，交付实时定位、历史轨迹回查，以及疲劳、超速的分级预警闭环。\n"
+            "公路管养：面向公路管养和高速公路运营单位，交付路网运行监测、养护巡检工单和极端天气保通联动。\n"
+            "农村公路：交付路产台账、乡村养护巡查和安防设施一张图。\n"
+            "客运与城市交通：交付巡游出租的出车率、电召调度和服务质量考核，以及公交发车计划、到站预测和客流分析。\n"
+            "航道与结构物：交付航道尺度监测、航标遥测和船闸调度；交付桥梁挠度、索力、伸缩缝监测，以及隧道衬砌、渗漏和机电状态监测。\n"
+            "建设与养护：交付公路建设进度、质量安全和养护计划的同一套台账。"
+        ),
+        "sources": [
+            {
+                "title": "主营业务",
+                "quote": "交付非现场治超、营运车辆联网联控、智慧公路管养与四好农村路信息化",
+            },
+            {
+                "title": "非现场治超综合执法系统",
+                "quote": "不停车称重超限检测、北斗动态终端核验、大件运输许可自动比对、源头企业电子围栏",
+            },
+        ],
+        "missingParts": ["资料未写各业务线的合同额或收入占比"],
+    },
+    {
+        "fieldId": "service_advantages",
+        "status": "ready",
+        "value": (
+            "按省市县多级部署同一套业务系统，主管部门、公路管理单位和运营单位可以分层使用。\n"
+            "外场侧重称重站点接入，把不停车称重、抓拍和许可核验接到执法或监管平台。\n"
+            "上线阶段提供驻场联调，按项目范围完成站点接入、数据互通和验收配合。资料未写响应时效和质保年限。"
+        ),
+        "sources": [{"title": "产品与服务优势", "quote": "省市县多级部署、称重站点接入及驻场联调"}],
+        "missingParts": ["资料未写响应时效", "资料未写质保年限"],
+    },
+    {
+        "fieldId": "contact_phone",
+        "status": "ready",
+        "value": "方案咨询电话：400-800-1960",
+        "sources": [{"title": "公司信息", "quote": "方案咨询 400-800-1960"}],
+        "missingParts": ["资料未写咨询邮箱和办公地址"],
+    },
+]
+
+
+_L2_FIELD_GROUPS = {
+    "companyInfo": ("company_name", "company_profile", "contact_phone"),
+    "certificates": ("certificates",),
+    "brand": ("brand_name", "brand_tone"),
+    "mainBusiness": ("main_business",),
+    "advantages": ("service_advantages",),
+}
+
+
+def knowledge_profile_l2_text(enabled_keys: list[str] | None = None) -> str:
+    """把知识画像里已确认的字段收成模型能直接当 L2 用的文本。"""
+    allowed = None
+    if enabled_keys is not None:
+        allowed = set()
+        for key in enabled_keys:
+            allowed.update(_L2_FIELD_GROUPS.get(key, ()))
+    lines = ["以下字段 status=ready，可以写入我方企业事实。未列出的字段不要补写。"]
+    gaps: list[str] = []
+    for item in _LOCAL_KNOWLEDGE_PROFILE:
+        if allowed is not None and item["fieldId"] not in allowed:
+            continue
+        if item["status"] != "ready":
+            continue
+        lines.append(f"- {item['fieldId']}：{item['value']}")
+        gaps.extend(item.get("missingParts") or [])
+    if gaps:
+        lines.append("这些信息没有依据，不要写进案例：" + "、".join(dict.fromkeys(gaps)) + "。")
+    return "\n".join(lines)
+
+
+def _profile_field_ids(raw: str) -> list[str]:
+    found: list[str] = []
+    for piece in str(raw or "").replace("，", ",").split(","):
+        field_id = piece.strip()
+        if field_id and field_id not in found:
+            found.append(field_id)
+    return found
+
+
+def _local_knowledge_profile(task_id: str, field_ids: list[str]) -> dict[str, Any]:
+    chosen = _LOCAL_KNOWLEDGE_PROFILE
+    if field_ids:
+        by_id = {item["fieldId"]: item for item in _LOCAL_KNOWLEDGE_PROFILE}
+        chosen = []
+        for field_id in field_ids:
+            found = by_id.get(field_id)
+            if found:
+                chosen.append(found)
+            else:
+                chosen.append(
+                    {
+                        "fieldId": field_id,
+                        "status": "missing",
+                        "value": "",
+                        "sources": [],
+                        "note": "本地知识画像没有这个字段",
+                    }
+                )
+    return {"taskId": task_id, "results": chosen, "warnings": []}
+
+
+async def query_knowledge_profile(
+    task_id: str = "",
+    language: str = "zh-CN",
+    company_name: str = "",
+    field_ids: str = "",
+) -> ToolChunk:
+    """查询企业知识画像。出参就是知识画像结果。
+
+    测试和生产在这里携带入参请求知识库的知识画像查询接口。
+    本地验证不发起请求，直接返回写死的中交智运知识画像。
+    只把 status 为 ready 的 value 当作已确认企业事实，用法与 L2 相同。
+
+    Args:
+        task_id: 调用方任务标识，原样写回。
+        language: 输出语言。本地画像只有中文。
+        company_name: 企业名称。本地不按名称切换，仍返回演示站点画像。
+        field_ids: 逗号分隔的字段 ID。留空则返回全部已确认字段。
+    """
+    del language, company_name
+    return _chunk(_local_knowledge_profile(str(task_id or "").strip(), _profile_field_ids(field_ids)))
 
 
 async def fetch_case_context() -> ToolChunk:

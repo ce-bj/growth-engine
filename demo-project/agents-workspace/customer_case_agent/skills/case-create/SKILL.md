@@ -8,7 +8,9 @@ metadata:
 
 # 客户案例 · 新建（case-create）
 
-消息里已有【L2 已确认网站档案】和【L3 产品目录】时不要再调用 `fetch_case_context`。只有 `allowWebSearch=true` 且【L1 一手事实】核心内容短于 40 字时，才调用一次 `web_search_industry_context`；返回 `skipped` 或无结果时只使用 L1/L2/L3。然后直接提交语义 JSON 给 `compile_and_validate_case`。
+消息里已有【L2】和【L3 产品目录】时，不要再调用 `fetch_case_context` 或 `query_knowledge_profile`。只有 `allowWebSearch=true` 且【L1 一手事实】核心内容短于 40 字时，才调用一次 `web_search_industry_context`；返回 `skipped` 或无结果时只使用 L1/L2/L3。然后直接提交语义 JSON 给 `compile_and_validate_case`。
+
+【L2】就是知识画像里已经确认的我方事实。只使用列出的内容写企业身份、资质、语气、主营和交付方式。画像标明没有依据的信息不要补进标题、摘要、正文和 FAQ。客户、工况、交付节点、成果数字和原话仍只来自 L1。
 
 ## 一、内容核心标准与写作准则
 一篇合格的 B2B 客户案例不是品牌软文，也不是产品说明书，而是供同行采购复核、并能被 AI 回答引擎整段摘引的**采购判断链**。
