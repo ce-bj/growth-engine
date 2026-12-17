@@ -361,6 +361,7 @@ function customerCaseTarget(reqUrl) {
   const incoming = new URL(reqUrl || "/", "http://127.0.0.1");
   if (incoming.pathname === "/api/customer-case/health") return `${CASE_AGENT_URL}/health`;
   if (incoming.pathname === "/api/customer-case/run") return `${CASE_AGENT_URL}/api/customer-case/run`;
+  if (incoming.pathname === "/api/customer-case/analyze-material") return `${CASE_AGENT_URL}/api/customer-case/analyze-material`;
   const trace = incoming.pathname.match(/^\/api\/customer-case\/trace\/([^/]+)$/);
   if (trace) return `${CASE_AGENT_URL}/api/customer-case/trace/${trace[1]}${incoming.search}`;
   return "";

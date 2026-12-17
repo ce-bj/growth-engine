@@ -32,9 +32,13 @@ BANNED = [
     "终身",
     "保证",
     "大幅提升",
+    "显著提升",
     "显著改善",
     "有效提高",
+    "有效降低",
     "明显降低",
+    "彻底解决",
+    "大大降低",
     "行业领先",
     "品质卓越",
     "一站式赋能",
@@ -54,9 +58,13 @@ REPLACEMENTS = [
     ("行业领先", "按项目要求交付"),
     ("品质卓越", "按约定规格交付"),
     ("大幅提升", "完成交付"),
+    ("显著提升", "完成优化"),
     ("显著改善", "完成调整"),
     ("有效提高", "完成配置"),
+    ("有效降低", "减少了相关人工操作"),
     ("明显降低", "减少了现场重复操作"),
+    ("彻底解决", "应对了"),
+    ("大大降低", "降低了"),
     ("零缺陷", "按检验记录交付"),
     ("零故障", "按联调记录运行"),
     ("最先进", "按本期方案"),
@@ -299,6 +307,19 @@ def normalize_ast(raw: dict[str, Any]) -> dict[str, Any]:
     tier = str(raw.get("tier") or "")
     if tier not in {"A_FULL_SIX_ELEMENTS", "B_LITE_GEO"}:
         tier = "A_FULL_SIX_ELEMENTS" if metrics or quote else "B_LITE_GEO"
+    _JARGON = re.compile(r"(?:L1|L2|L3|AST|JSON|customerQuote|delivery_process|background_pain|solution_selection|value_reference|missingHints|imagePlacements)", re.I)
+    suggested_refines = []
+    for item in _as_list(raw.get("suggestedRefines")):
+        text = str(item or "").strip().strip("。；;，,")
+        if not text or len(text) < 2 or _JARGON.search(text):
+            continue
+        if len(text) > 14:
+            text = text[:14].rstrip("，、 ")
+        if text not in suggested_refines:
+            suggested_refines.append(text)
+        if len(suggested_refines) >= 4:
+            break
+
     ast = {
         "tier": tier,
         "title": str(raw.get("title") or "").strip(),
@@ -337,6 +358,7 @@ def normalize_ast(raw: dict[str, Any]) -> dict[str, Any]:
             for x in _as_list(raw.get("missingHints"))
             if isinstance(x, dict) and str(x.get("tip") or "").strip()
         ][:3],
+        "suggestedRefines": suggested_refines,
     }
     _fold_cards_into_prose(ast)
     return ast
@@ -357,7 +379,9 @@ def _section_has_body(section: dict[str, Any]) -> bool:
 
 def validate(ast: dict[str, Any], *, corpus: str, anonymous: bool, company_names: list[str], image_ids: list[str]) -> list[dict[str, str]]:
     errors: list[dict[str, str]] = []
-    public_text = "\n".join(_walk_strings({k: v for k, v in ast.items() if k != "missingHints"}))
+    public_text = "\n".join(
+        _walk_strings({k: v for k, v in ast.items() if k not in {"missingHints", "suggestedRefines"}})
+    )
     quote_text = ""
     if ast.get("customerQuote"):
         quote_text = ast["customerQuote"].get("text") or ""

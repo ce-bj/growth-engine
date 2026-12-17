@@ -1309,7 +1309,7 @@
 }
 
 .cc-canvas-body.is-left-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .cc-canvas-body.is-left-collapsed .cc-left-pane {

@@ -213,20 +213,126 @@ export const CASE_DEMO_PRESETS = [
       enableWebSearch: true,
     },
   },
+  {
+    id: "preset-multi",
+    tag: "多案例汇总示例",
+    label: "填入包含 3 个项目的汇总资料（体验自动拆条单选）",
+    form: {
+      rawMaterial: [
+        "案例一：晋中地区煤炭外运主干道非现场治超项目",
+        "客户为华北某煤炭大县交通运输综合行政执法部门，2025年3月启动、6月完成竣工验收。客户原先靠人工上路拦检超限货车，夜间漏检多、大件运输许可核验慢。我方部署了12处不停车称重与抓拍站点，打通北斗动态终端和大件许可库，对28家重点源头矿企划定电子围栏。上线后历时90天验收，超限证据链自动核验平均耗时25秒/车。技术负责人评价：“系统把称重抓拍、大件许可和北斗轨迹打通到一个画面里，夜班取证和源头回查省力很多。”",
+        "",
+        "案例二：华南沿海港区疏港公路管养项目",
+        "给华南某沿海港区公路管养中心做疏港公路路网运行监测和养护工单系统，解决重载集卡通行频繁、台风季路况排查慢的问题，已上线运行，把原有人工巡查和电话报送整合成线上工单闭环。",
+        "",
+        "案例三：西南某省重点营运车辆联网联控项目",
+        "面向西南某省交通运输厅交付营运车辆联网联控平台，解决山区长下坡与夜间客货运车辆超速、疲劳驾驶人工抽查滞后问题，接入重点营运车辆实时定位、历史轨迹回查与分级预警闭环。",
+      ].join("\n"),
+      industry: "",
+      anonymityMode: "anonymous",
+      customerDisplayName: "",
+      challenge: "",
+      outcomes: "",
+      productIds: [],
+      autoMatch: true,
+      customTitle: "",
+      categories: ["智慧交运"],
+      language: "zh",
+      productForm: "auto",
+      industryRule: "transport",
+      isProjectCompleted: true,
+      enableWebSearch: true,
+    },
+  },
 ];
 
+export const QUICK_REFINE_POOL = {
+  pain_specific: {
+    id: "pain_specific",
+    label: "痛点写具体",
+    instruction: "只改痛点：写成原来的做法、卡在哪里、现场约束。不要写「效率低」「高度重视」。其他章节不动。",
+  },
+  result_sentence: {
+    id: "result_sentence",
+    label: "结果写成一句",
+    instruction: "只改成果相关的句子：材料里已有的数字写成谁、在什么范围、原来的数字这种完整句。没有的数字不要编。其他章节不动。",
+  },
+  selection_reason: {
+    id: "selection_reason",
+    label: "突出选型理由",
+    instruction: "只改方案与选型段：强化为什么选这套产品或工艺来应对前文痛点与现场约束，不照抄功能清单，不新增参数。其他章节不动。",
+  },
+  concise: {
+    id: "concise",
+    label: "精简篇幅",
+    instruction: "精简篇幅：压缩摘要和各段冗余修饰及重复的产品规格词，保住每节核心主语句、已有数字、客户原话与图片。",
+  },
+  short_title: {
+    id: "short_title",
+    label: "改短标题",
+    instruction: "只把案例名称压缩到18到26字以内，把核心工况或关键成果前置，方便列表卡片完整展示；正文、摘要、FAQ和图片不动。",
+  },
+  cut_fluff: {
+    id: "cut_fluff",
+    label: "去掉空话",
+    instruction: "删掉「显著提升、显著改善、行业领先、品质卓越、彻底解决」这类不能被引用的空话，改成材料里已有的动作和工况。不要新增数字。",
+  },
+  buyer_questions: {
+    id: "buyer_questions",
+    label: "补采购两问",
+    instruction: "只在文末补 2 组不同采购维度的常见问题，答案只用已经写明的事实，不抄正文原句。正文其他部分不动。",
+  },
+};
+
 export const QUICK_REFINE_CHIPS = [
-  { id: "pain_specific", label: "痛点写具体" },
-  { id: "result_sentence", label: "结果写成一句" },
-  { id: "cut_fluff", label: "去掉空话" },
-  { id: "buyer_questions", label: "补采购两问" },
+  QUICK_REFINE_POOL.pain_specific,
+  QUICK_REFINE_POOL.result_sentence,
+  QUICK_REFINE_POOL.cut_fluff,
+  QUICK_REFINE_POOL.buyer_questions,
 ];
+
+/** 方案 B（本地原型模拟 & 真实调用空值兜底）：按当前成稿生成 2~4 条针对本篇的短微调建议。 */
+export function buildSuggestedRefines({
+  optimize = false,
+  tier = "",
+  title = "",
+  bodyHtml = "",
+  metrics = [],
+  lastInstruction = "",
+} = {}) {
+  const hasMetrics = tier === "A_FULL_SIX_ELEMENTS" || metrics.length > 0;
+  const titleStr = String(title || "").trim();
+  const plain = String(bodyHtml || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const faqCount = (plain.match(/(?:问：|Q:)/g) || []).length;
+  const done = String(lastInstruction || "").trim();
+  const items = [];
+  const push = (label) => {
+    const clean = String(label || "").trim();
+    if (!clean || items.includes(clean) || (done && done.includes(clean))) return;
+    if (items.length < 4) items.push(clean);
+  };
+
+  if (optimize) push("去掉空话");
+  if (hasMetrics && metrics[0]?.value && !titleStr.includes(metrics[0].value)) {
+    const shortMetric = `${metrics[0].value}`.replace(/\s+/g, "");
+    if (shortMetric.length <= 6) push(`标题突出${shortMetric}`);
+  }
+  if (titleStr.length > 26) push("改短标题");
+  push("痛点写具体");
+  if (hasMetrics) push("结果写成一句");
+  else push("突出选型理由");
+  if (faqCount < 4) push("补采购两问");
+  if (plain.length > 420) push("精简篇幅");
+  push("精简篇幅");
+  push("改短标题");
+  return items.slice(0, 4);
+}
 
 const BANNED_RULES = [
   { pattern: /全国第一|行业第一|全网第一|第一品牌/g, label: "绝对化排名词" },
   { pattern: /最先进|最佳|顶级|唯一|世界一流|全球领先/g, label: "绝对化修饰词" },
   { pattern: /100%|零缺陷|零故障|零失误/g, label: "绝对化承诺数值" },
-  { pattern: /大幅提升|显著改善|有效提高|明显降低/g, label: "无数据空泛增幅词" },
+  { pattern: /大幅提升|显著提升|显著改善|有效提高|有效降低|明显降低|彻底解决|大大降低/g, label: "无数据空泛增幅词" },
   { pattern: /行业领先|品质卓越|一站式赋能|深得客户好评|广泛应用于各行各业|军工品质/g, label: "过度营销 / AI 套话" },
 ];
 
@@ -273,7 +379,7 @@ function sanitizeTextForB2B(text) {
   const cleaned = source
     .replace(/100%\s*(解决|覆盖|达标|消除|保障)/g, "全面$1")
     .replace(/(?:全国第一|行业第一|全网第一|第一品牌|最先进|最佳|顶级|唯一|世界一流|全球领先|行业领先|品质卓越|一站式赋能|军工品质)[、，,\s]*(?:的)?/g, "")
-    .replace(/大幅提升|显著改善|有效提高|明显降低/g, "稳步优化")
+    .replace(/大幅提升|显著提升|显著改善|有效提高|有效降低|明显降低|彻底解决|大大降低/g, "稳步优化")
     .replace(/[，,、]*深得客户好评|[，,、]*广泛应用于各行各业/g, "")
     .replace(/100%/g, "")
     .replace(/[，、]{2,}/g, "，")
@@ -455,7 +561,9 @@ function extractClientIdentity(text) {
   const anon = text.match(
     /[\u4e00-\u9fff]{0,8}某[\u4e00-\u9fff]{2,28}(?:部门|中心|局|公司|单位|集团|大队)/,
   );
-  const raw = (labeled?.[1] || anon?.[0] || "").trim();
+  const raw = (labeled?.[1] || anon?.[0] || "")
+    .replace(/^(?:客户(?:为|是)|给|为|面向)/, "")
+    .trim();
   if (!raw || /中交智运/.test(raw)) return { anonymityMode: "", customerDisplayName: "" };
   return {
     anonymityMode: /某|匿名|脱敏/.test(raw) ? "anonymous" : "public",
@@ -478,6 +586,73 @@ function detectOutputLanguage(text) {
   const latin = (text.match(/[A-Za-z]/g) || []).length;
   if (latin > han * 2 && latin > 24) return "en";
   return "zh";
+}
+
+/** 本地规则识别多案例汇总资料并按项目切分（供本地演示及后端未连接时兜底）。 */
+export function detectMultiCases(rawText) {
+  const text = String(rawText || "").replace(/\r\n/g, "\n").trim();
+  if (text.length < 40) return { isMultiCase: false, cases: [] };
+
+  // 1) 按显式项目/案例标题切分（如“案例一：”“案例2.”“项目1：”“【案例二】”“1、XX项目”）
+  const markerRe =
+    /(?:^|\n)\s*(?:【?\s*(?:案例|项目|客户案例)\s*[一二三四五六七八九十\d]+\s*[】：:、.\- ]*|(?:[（(]?\d+[）)]|[一二三四五六七八九十]+)[、.．]\s*(?=[^\n]{4,36}(?:项目|案例|系统|平台|工程|公司|中心|工厂|门店|医院|集团)))/g;
+  const hits = [];
+  let match;
+  while ((match = markerRe.exec(text)) !== null) {
+    const start = match.index + (match[0].startsWith("\n") ? 1 : 0);
+    if (!hits.length || start - hits[hits.length - 1] >= 20) {
+      hits.push(start);
+    }
+  }
+
+  let slices = [];
+  if (hits.length >= 2) {
+    for (let i = 0; i < hits.length; i += 1) {
+      const slice = text.slice(hits[i], i + 1 < hits.length ? hits[i + 1] : text.length).trim();
+      if (slice.length >= 20) slices.push(slice);
+    }
+  } else {
+    // 2) 若无显式编号，检查空行分隔的多段是否明显对应多个独立项目
+    const blocks = text
+      .split(/\n{2,}/)
+      .map((b) => b.trim())
+      .filter((b) => b.length >= 24);
+    const projectLike = blocks.filter((b) => /项目|案例|客户|交付|上线|部署|系统|平台|给.{2,16}做/.test(b));
+    if (blocks.length >= 2 && projectLike.length >= 2) {
+      slices = blocks;
+    }
+  }
+
+  if (slices.length < 2) return { isMultiCase: false, cases: [] };
+
+  const parsed = slices.slice(0, 10).map((slice, idx) => {
+    const lines = slice.split("\n").map((l) => l.trim()).filter(Boolean);
+    const firstLine = (lines[0] || "")
+      .replace(/^【?\s*(?:案例|项目|客户案例)\s*[一二三四五六七八九十\d]+\s*[】：:、.\- ]*/, "")
+      .replace(/^(?:[（(]?\d+[）)]|[一二三四五六七八九十]+)[、.．]\s*/, "")
+      .trim();
+    const bodyText = (lines.length > 1 ? lines.slice(1).join(" ") : firstLine).trim();
+    const hasMetrics =
+      /\d+(?:\.\d+)?\s*(?:%|％|处|家|天|小时|秒|公里|座|台|套|吨|万元|年|个月|倍)/.test(slice) ||
+      /[“"][^”"]{6,120}[”"]/.test(slice);
+    const title = clip(firstLine || bodyText || `案例 ${idx + 1}`, 24);
+    const brief = clip(bodyText || firstLine, 56);
+    const score = (hasMetrics ? 1000 : 0) + Math.min(slice.length, 400);
+    return {
+      id: `case_${idx + 1}`,
+      title,
+      brief,
+      hasMetrics,
+      rawSlice: slice,
+      _score: score,
+    };
+  });
+
+  parsed.sort((a, b) => b._score - a._score);
+  return {
+    isMultiCase: parsed.length >= 2,
+    cases: parsed.map(({ _score, ...rest }) => rest),
+  };
 }
 
 /** 从聊天记录 / 导入文档抽出可回填的表单字段。抽不到的键留空，不覆盖用户已有选择。 */
@@ -821,8 +996,25 @@ export function generateCaseDraft(input, options = {}) {
   const company = en ? CASE_SITE_ARCHIVE.enCompany : CASE_SITE_ARCHIVE.company;
   const location = en ? CASE_SITE_ARCHIVE.enLocation : CASE_SITE_ARCHIVE.location;
 
-  const challengeClean = sanitizeTextForB2B(input.challenge || "");
-  const rawClean = sanitizeTextForB2B(input.rawMaterial || "");
+  const fallbackBlob = [input.rawMaterial, input.challenge].filter(Boolean).join("\n");
+  const inferredFromRaw =
+    (!String(input.challenge || "").trim() || !String(input.outcomes || "").trim()) && fallbackBlob.trim()
+      ? extractCaseFields(fallbackBlob)
+      : null;
+  const effectiveInput = inferredFromRaw
+    ? {
+        ...input,
+        industry: input.industry || inferredFromRaw.industry,
+        customerDisplayName: input.customerDisplayName || inferredFromRaw.customerDisplayName,
+        challenge: input.challenge || inferredFromRaw.challenge,
+        outcomes: input.outcomes || inferredFromRaw.outcomes,
+        productIds: input.productIds?.length ? input.productIds : inferredFromRaw.productIds,
+        autoMatch: input.productIds?.length ? input.autoMatch : true,
+      }
+    : input;
+
+  const challengeClean = sanitizeTextForB2B(effectiveInput.challenge || "");
+  const rawClean = sanitizeTextForB2B(effectiveInput.rawMaterial || "");
   const primaryText = challengeClean.text || rawClean.text;
   const mergedSource =
     challengeClean.text && rawClean.text && challengeClean.text.length < 48
@@ -834,13 +1026,13 @@ export function generateCaseDraft(input, options = {}) {
       (item, idx, arr) => arr.findIndex((x) => x.word === item.word) === idx,
     ),
   };
-  const cleanedOutcome = sanitizeTextForB2B(input.outcomes || "");
+  const cleanedOutcome = sanitizeTextForB2B(effectiveInput.outcomes || "");
 
-  const clientLabel = resolveClientLabel(input, en);
-  const industry = String(input.industry || "").trim() || (en ? "Smart Transport" : "智慧交通");
-  const products = resolveProducts(input);
+  const clientLabel = resolveClientLabel(effectiveInput, en);
+  const industry = String(effectiveInput.industry || "").trim() || (en ? "Smart Transport" : "智慧交通");
+  const products = resolveProducts(effectiveInput);
   const metrics = parseMetrics(cleanedOutcome.text);
-  const quote = parseQuote(input.outcomes || ""); // 原话照录，不清洗客户原话
+  const quote = parseQuote(effectiveInput.outcomes || ""); // 原话照录，不清洗客户原话
   const tier = metrics.length >= 1 || quote ? "A_FULL_SIX_ELEMENTS" : "B_LITE_GEO";
   const deliveryProfile = inferDeliveryProfile(
     `${input.industry || ""} ${input.challenge || ""} ${input.rawMaterial || ""} ${input.outcomes || ""}`,
@@ -1112,6 +1304,14 @@ export function generateCaseDraft(input, options = {}) {
     "已同步生成 SEO 元数据与结构化标签",
   ];
 
+  const suggestedRefines = buildSuggestedRefines({
+    optimize: false,
+    tier,
+    title,
+    bodyHtml: body,
+    metrics,
+  });
+
   return {
     traceId: options.traceId || `case_${Date.now().toString(36)}`,
     tier,
@@ -1124,6 +1324,7 @@ export function generateCaseDraft(input, options = {}) {
     keywords: seo.keywords,
     seoDesc: seo.seoDesc,
     tags: seo.tags,
+    suggestedRefines,
     quality: {
       compliancePassed: true,
       removedComplianceCount: cleanedMain.hits.length + cleanedOutcome.hits.length,
@@ -1245,6 +1446,12 @@ export function optimizeCaseDraft(source, options = {}) {
     draft.tier === "A_FULL_SIX_ELEMENTS" ? "重构为 A 档六要素专业案例结构" : "重构为 B 档高可信 GEO 案例结构",
     options.focus?.seo !== false ? "已同步升级摘要、SEO 元数据与标签" : "保留原 SEO 与标签配置",
   ];
+  draft.suggestedRefines = buildSuggestedRefines({
+    optimize: true,
+    tier: draft.tier,
+    title: draft.title,
+    bodyHtml: draft.body,
+  });
   return draft;
 }
 
@@ -1254,32 +1461,82 @@ export function refineCaseDraft(currentDraft, instruction, context = {}) {
   const en = context.language === "en";
   let nextBody = currentDraft.body || "";
   let nextSummary = currentDraft.summary || "";
+  let nextTitle = currentDraft.title || "";
   let note = text || "整稿微调";
+
+  const finish = (patch) => {
+    const merged = { ...currentDraft, ...patch };
+    return {
+      ...merged,
+      suggestedRefines: buildSuggestedRefines({
+        optimize: Boolean(context.optimize),
+        tier: merged.tier,
+        title: merged.title,
+        bodyHtml: merged.body,
+        lastInstruction: text,
+      }),
+    };
+  };
 
   if (/对照表|改成表格|改用表格|pain_table/.test(text) && context.lastInput) {
     const regenerated = generateCaseDraft(context.lastInput, {
       ...context.lastOptions,
       usePainTable: true,
     });
-    return {
-      ...currentDraft,
+    return finish({
       body: regenerated.body,
       refineNote: "已将痛点重构为「痛点 ↔ 方案」对照表",
-    };
+    });
+  }
+
+  if (/标题突出/.test(text)) {
+    const tag = text.replace(/^标题突出/, "").trim();
+    const updatedTitle = tag && !nextTitle.includes(tag) ? `${nextTitle.slice(0, 18)}（${tag}）` : nextTitle;
+    return finish({
+      title: updatedTitle,
+      refineNote: `已将「${tag}」突出写进案例名称`,
+    });
+  }
+
+  if (/改短标题|标题更精炼|优化标题|short_title/.test(text)) {
+    const rawTitle = String(currentDraft.title || "").trim();
+    const shortened =
+      rawTitle.length > 24
+        ? rawTitle
+            .replace(/智慧公路管养与运行监测平台/g, "智慧公路管养平台")
+            .replace(/非现场治超综合执法系统/g, "非现场治超系统")
+            .replace(/落地实践|交付实践|落地案例|交付案例$/g, "案例")
+            .slice(0, 24)
+        : rawTitle;
+    return finish({
+      title: shortened,
+      refineNote: "已将案例名称精简至更适合列表展示的长度，正文保持不变",
+    });
+  }
+
+  if (/突出选型理由|为什么选|selection_reason/.test(text)) {
+    nextBody = nextBody.replace(
+      /(<h2[^>]*>[^<]*(?:方案|选型)[^<]*<\/h2>\s*<p[^>]*>)([\s\S]*?)(<\/p>)/i,
+      (_, open, inner, close) =>
+        `${open}${inner}选型紧扣现场实际工况约束，将关键感知、核验与闭环处置能力纳入同一架构，避免多套系统割裂。${close}`,
+    );
+    return finish({
+      body: nextBody,
+      refineNote: "已强化方案选型理由与现场工况对应关系，其他章节不变",
+    });
   }
 
   if (/去掉空话|不能被引用的空话|cut_fluff/.test(text)) {
     const strip = (value) =>
       String(value || "").replace(
-        /大幅提升|显著改善|有效提高|明显降低|行业领先|品质卓越|一站式赋能|深得客户好评|广泛应用于各行各业/g,
+        /大幅提升|显著提升|显著改善|有效提高|有效降低|明显降低|彻底解决|大大降低|行业领先|品质卓越|一站式赋能|深得客户好评|广泛应用于各行各业/g,
         "",
       );
-    return {
-      ...currentDraft,
+    return finish({
       summary: strip(nextSummary).replace(/\s{2,}/g, " ").trim(),
       body: strip(nextBody),
       refineNote: "已删掉不能被引用的空话，保留材料里的动作和工况",
-    };
+    });
   }
 
   if (/痛点写具体|原来的做法|现场约束|pain_specific/.test(text)) {
@@ -1287,21 +1544,19 @@ export function refineCaseDraft(currentDraft, instruction, context = {}) {
       .replace(/效率低/g, "原有做法卡在现场")
       .replace(/高度重视/g, "现场要求")
       .replace(/传统模式/g, "原先的作业方式");
-    return {
-      ...currentDraft,
+    return finish({
       summary: nextSummary,
       body: nextBody,
       refineNote: "已把痛点收成原来的做法、卡点和现场约束",
-    };
+    });
   }
 
   if (/结果写成一句|已有的数字|result_sentence/.test(text)) {
-    return {
-      ...currentDraft,
+    return finish({
       summary: nextSummary,
       body: nextBody,
       refineNote: "已按已有成果整理成完整句子，没有新编数字",
-    };
+    });
   }
 
   if (/补采购两问|采购方会问|采购方选型|FAQ|常见问题|append_faq|buyer_questions/.test(text)) {
@@ -1353,10 +1608,19 @@ export function refineCaseDraft(currentDraft, instruction, context = {}) {
     }
   }
 
+  const nextSuggestedRefines = buildSuggestedRefines({
+    optimize: Boolean(context.optimize),
+    tier: currentDraft.tier,
+    title: currentDraft.title,
+    bodyHtml: nextBody,
+    lastInstruction: text,
+  });
+
   return {
     ...currentDraft,
     summary: nextSummary,
     body: nextBody,
+    suggestedRefines: nextSuggestedRefines,
     refineNote: note,
   };
 }

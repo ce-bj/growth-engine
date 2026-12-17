@@ -121,6 +121,12 @@ def _refine_focus(instruction: str) -> str | None:
         return "只改痛点，写成原来的做法和卡点"
     if re.search(r"结果写成一句|完整句|已有成果|已有的数字", text):
         return "只把已有成果写成完整句子"
+    if re.search(r"突出选型理由|为什么选", text):
+        return "只强化方案选型理由，其他不动"
+    if re.search(r"精简篇幅|精简字数|缩短|压缩", text):
+        return "精简重复表述，保住关键事实和数字"
+    if re.search(r"改短标题|标题更精炼|优化标题", text):
+        return "只改短案例名称，正文不动"
     if re.search(r"去掉空话|不能被引用的空话|显著提升", text):
         return "删掉不能被引用的空话"
     if re.search(r"补采购两问|采购方选型|采购方会问", text):

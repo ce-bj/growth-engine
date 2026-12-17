@@ -18,7 +18,6 @@ import {
   type AiReadyContextPayload,
   type PdpContentDraft,
   type ProductRecord,
-  type StrategyContextPayload,
 } from './pdp/catalog'
 import { parsePublishPlanPrompt, type ParsedPublishPlan } from './pdp/planParser'
 import type {
@@ -32,8 +31,26 @@ import type {
   TodoRow,
   TodoSource,
 } from './types'
+import {
+  INITIAL_BATCH_JOB,
+  INITIAL_CONTENT_ASSETS,
+  INITIAL_KNOWLEDGE_FACTS,
+  INITIAL_SINGLE_POINT_STATUS,
+  INITIAL_TOPIC_CLUSTERS,
+  INITIAL_WAR_ROOM_PACKS,
+  TOTAL_SITE_SKUS,
+} from './v2/seedData'
+import type {
+  BatchJob,
+  BatchSkuRow,
+  ContentAsset,
+  KnowledgeFact,
+  RoleMode,
+  SinglePointStatus,
+  TopicCluster,
+  WarRoomPack,
+} from './v2/types'
 
-// —— 任务状态判定（五态）：草稿 / 未开始 / 进行中 / 已暂停 / 已完成 ——
 export function taskStatus(t: PublishTask): TaskStatus {
   if (t.status === 'draft') return 'draft'
   if (t.status === 'paused') return 'paused'
@@ -157,9 +174,9 @@ function readInitialHandoffTask(): IncomingStrategyTask | null {
 function inferIndustry(name: string, fallback = ''): string {
   if (fallback) return fallback
   if (/搅拌/.test(name)) return '饲料加工机械'
-  if (/螺栓|螺母|垫圈|锚栓|紧固/.test(name)) return '紧固件'
+  if (/螺栓|螺母|垫圈|锚栓|紧固|螺柱/.test(name)) return '紧固件'
   if (/轮胎/.test(name)) return '轮胎制造'
-  return '通用工业品'
+  return '紧固件'
 }
 
 function buildAiReadyDraft(
@@ -207,7 +224,7 @@ function buildAiReadyDraft(
       {
         id: `m-init-${Date.now()}`,
         role: 'user',
-        text: `从 AI Ready 发起「${name}」产品详情优化（行业锁定：${industry}${suppliedLines ? `；已带入补充资料` : ''}）`,
+        text: `从 AI Ready 发起「${name}」产品详情优化（行业锁定：${industry}${suppliedLines ? '；已带入补充资料' : ''}）`,
         ts: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
       },
     ],
@@ -220,8 +237,7 @@ function buildStrategyDraft(
   task: IncomingStrategyTask,
   products: ProductRecord[],
 ): PdpContentDraft {
-  const matched =
-    products.find((p) => task.title?.includes(p.name)) || null
+  const matched = products.find((p) => task.title?.includes(p.name)) || null
   const name = matched?.name || task.title || '策略待优化产品'
   const previewSections = (task.draftPreview?.sections || [])
     .map(
@@ -241,7 +257,7 @@ function buildStrategyDraft(
     source: 'strategy_handoff',
     productId: matched?.id || task.focusKey || `st-${Date.now()}`,
     productName: name,
-    categoryName: matched?.category || '产品管理',
+    categoryName: matched?.category || '紧固件 > 螺栓',
     industry: inferIndustry(name, matched?.industry),
     originalSummary,
     originalHtml,
@@ -256,7 +272,7 @@ function buildStrategyDraft(
     aiReadyContext: null,
     strategyContext: {
       focusKey: task.focusKey || task.id,
-      from: task.from || '访客洞察与策略',
+      from: task.from || '访客洞察派单',
       title: task.title,
       targetUrl: task.draftPreview?.targetUrl || task.target,
       note: task.note || task.summary,
@@ -272,7 +288,7 @@ function buildStrategyDraft(
       {
         id: `m-st-${Date.now()}`,
         role: 'user',
-        text: `承接「${task.from || '访客洞察策略'}」优化任务：${task.title}`,
+        text: `承接「${task.from || '访客洞察派单'}」任务：${task.title}`,
         ts: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
       },
     ],
@@ -282,8 +298,13 @@ function buildStrategyDraft(
 }
 
 export type View =
+  | { name: 'war-room' }
+  | { name: 'batch'; jobId?: string; initialStep?: 1 | 2 | 3 }
+  | { name: 'topic-cluster'; focusClusterId?: string; prefillPrompt?: string }
+  | { name: 'assets'; filterType?: string }
+  | { name: 'canvas'; draftId: string; returnTo?: 'war-room' | 'batch' | 'assets' | 'topic-cluster'; openDiff?: boolean }
+  // 保留兼容旧路由别名
   | { name: 'create'; prefillPlan?: ParsedPublishPlan; strategyFocusKey?: string }
-  | { name: 'canvas'; draftId: string }
   | { name: 'ops' }
   | { name: 'data-list'; scope: 'total' | 'week' | 'month' | 'fix' }
   | { name: 'task-list' }
@@ -300,9 +321,46 @@ export interface OpenProductCanvasParams {
   uploadedText?: string
   enableWebSearch?: boolean
   autoGenerate?: boolean
+  source?: PdpContentDraft['source']
+  returnTo?: 'war-room' | 'batch' | 'assets' | 'topic-cluster'
+  openDiff?: boolean
+  strategyContext?: PdpContentDraft['strategyContext']
 }
 
 interface StoreState {
+  // v2.0 核心状态
+  roleMode: RoleMode
+  setRoleMode: (m: RoleMode) => void
+  knowledgeFacts: KnowledgeFact[]
+  addKnowledgeFact: (fact: Omit<KnowledgeFact, 'id' | 'updatedAt' | 'status'>) => void
+  packs: WarRoomPack[]
+  deferPack: (packId: string) => void
+  completePack: (packId: string) => void
+  batchJob: BatchJob
+  updateBatchJob: (updater: (prev: BatchJob) => BatchJob) => void
+  publishBatchGreenItems: (rowIds: string[], includeExtra: boolean) => number
+  topicClusters: TopicCluster[]
+  createTopicClusterFromPrompt: (prompt: string) => TopicCluster
+  resolveClusterItemFact: (clusterId: string, itemId: string, suppliedFact: string) => void
+  toggleClusterPause: (clusterId: string) => void
+  run24hGatePrecheck: (clusterId: string) => string
+  assets: ContentAsset[]
+  deriveEnglishAsset: (assetId: string) => void
+  deriveFaqsFromProduct: (productName: string) => void
+  singlePointStatus: SinglePointStatus
+  completeFaqSinglePoint: () => void
+  extractCertSinglePoint: () => void
+  aiCompliantCount: number
+  totalSiteSkus: number
+  creditsBalance: number
+  creditsUsed: number
+  handoverLogCount: number
+  newCreationOpen: boolean
+  setNewCreationOpen: (open: boolean) => void
+  toastMessage: string
+  showToast: (msg: string) => void
+
+  // 原有基础状态与跨端口兼容方法
   tasks: PublishTask[]
   items: CalendarItem[]
   todos: TodoRow[]
@@ -320,10 +378,11 @@ interface StoreState {
   handoffTitle: string
   handoffIntent: string
   navigate: (v: View) => void
-  // 产品详情创作与草稿
   openProductCanvas: (params: OpenProductCanvasParams) => void
+  openBatchRowInCanvas: (row: BatchSkuRow) => void
+  openGate2PackInCanvas: (packId: string) => void
   openTodoInCanvas: (todoId: string) => void
-  openExistingDraft: (draftId: string) => void
+  openExistingDraft: (draftId: string, returnTo?: 'war-room' | 'batch' | 'assets' | 'topic-cluster') => void
   saveDraft: (draft: PdpContentDraft) => void
   deleteDraft: (draftId: string) => void
   publishProductDraft: (params: {
@@ -342,7 +401,6 @@ interface StoreState {
   }) => void
   returnToAiReady: (productId?: string) => void
   returnToGrowthHome: () => void
-  // 原 5178 任务与待办能力
   confirmDirection: (id: string) => void
   createTask: (
     t: Omit<PublishTask, 'id' | 'from' | 'status' | 'taskNo' | 'createdAt'>,
@@ -377,13 +435,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const merged = [draft, ...savedDrafts.filter((d) => d.draftId !== draft.draftId)]
       return {
         drafts: merged,
-        view: { name: 'canvas', draftId: draft.draftId } as View,
+        view: { name: 'canvas', draftId: draft.draftId, returnTo: 'war-room' } as View,
       }
     }
     if (initialHandoffTask) {
       const isPlan =
         initialHandoffTask.focusKey === 't-plan' ||
-        /计划|每周|持续发布|专栏/.test(initialHandoffTask.title || '')
+        /计划|每周|持续发布|专栏|专题/.test(initialHandoffTask.title || '')
       if (isPlan) {
         const plan = parsePublishPlanPrompt(
           `${initialHandoffTask.title} ${initialHandoffTask.summary || ''}`,
@@ -391,25 +449,40 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return {
           drafts: savedDrafts,
           view: {
-            name: 'create',
-            prefillPlan: plan,
-            strategyFocusKey: initialHandoffTask.focusKey || initialHandoffTask.id,
+            name: 'topic-cluster',
+            prefillPrompt: plan.sourcePrompt || initialHandoffTask.title,
           } as View,
         }
       }
       if (initialHandoffTask.intent === 'list') {
-        return { drafts: savedDrafts, view: { name: 'task-list' } as View }
+        return { drafts: savedDrafts, view: { name: 'assets' } as View }
       }
       const draft = buildStrategyDraft(initialHandoffTask, initialProducts)
       const merged = [draft, ...savedDrafts.filter((d) => d.draftId !== draft.draftId)]
       return {
         drafts: merged,
-        view: { name: 'canvas', draftId: draft.draftId } as View,
+        view: { name: 'canvas', draftId: draft.draftId, returnTo: 'war-room', openDiff: true } as View,
       }
     }
-    return { drafts: savedDrafts, view: { name: 'create' } as View }
+    return { drafts: savedDrafts, view: { name: 'war-room' } as View }
   }, [initialHandoffTask, initialPdpOptimize, initialProducts])
 
+  // v2.0 状态
+  const [roleMode, setRoleMode] = useState<RoleMode>('ops')
+  const [knowledgeFacts, setKnowledgeFacts] = useState<KnowledgeFact[]>(INITIAL_KNOWLEDGE_FACTS)
+  const [packs, setPacks] = useState<WarRoomPack[]>(INITIAL_WAR_ROOM_PACKS)
+  const [batchJob, setBatchJob] = useState<BatchJob>(INITIAL_BATCH_JOB)
+  const [topicClusters, setTopicClusters] = useState<TopicCluster[]>(INITIAL_TOPIC_CLUSTERS)
+  const [assets, setAssets] = useState<ContentAsset[]>(INITIAL_CONTENT_ASSETS)
+  const [singlePointStatus, setSinglePointStatus] = useState<SinglePointStatus>(INITIAL_SINGLE_POINT_STATUS)
+  const [aiCompliantCount, setAiCompliantCount] = useState(18)
+  const [creditsBalance, setCreditsBalance] = useState(200)
+  const [creditsUsed, setCreditsUsed] = useState(24)
+  const [handoverLogCount, setHandoverLogCount] = useState(12)
+  const [newCreationOpen, setNewCreationOpen] = useState(false)
+  const [toastMessage, setToastMessage] = useState('')
+
+  // 既有基础状态
   const [products, setProducts] = useState<ProductRecord[]>(initialProducts)
   const [drafts, setDrafts] = useState<PdpContentDraft[]>(boot.drafts)
   const [draftsDrawerOpen, setDraftsDrawerOpen] = useState(false)
@@ -422,6 +495,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const handoffTitle = initialHandoffTask?.title || ''
   const handoffIntent = initialHandoffTask?.intent || ''
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg)
+  }, [])
+
+  useEffect(() => {
+    if (!toastMessage) return
+    const id = window.setTimeout(() => setToastMessage(''), 4200)
+    return () => window.clearTimeout(id)
+  }, [toastMessage])
 
   useEffect(() => {
     writeContentDrafts(drafts)
@@ -447,7 +530,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           setDrafts((prev) => {
             const existing = prev.find((d) => d.draftId === fresh.draftId)
             const draft = existing || fresh
-            setView({ name: 'canvas', draftId: draft.draftId })
+            setView({ name: 'canvas', draftId: draft.draftId, returnTo: 'war-room' })
             return existing ? prev : [fresh, ...prev]
           })
           return curProducts
@@ -485,8 +568,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     id: item.id,
                     name: item.name || '新发布产品',
                     code: item.code || '',
-                    category: item.categoryName || item.category || '产品中心',
-                    industry: item.industry || '通用工业品',
+                    category: item.categoryName || item.category || '紧固件',
+                    industry: item.industry || '紧固件',
                     publishedAt: new Date().toISOString().slice(0, 10),
                     publishTime: formatNowTime(),
                     views: 0,
@@ -524,67 +607,339 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const store = useMemo(() => buildStore(items, tasks), [items, tasks])
 
-  const pendingOpsCount = useMemo(() => {
-    const pendingDirections = directions.filter((d) => d.status === 'pending').length
-    const activeTodos = todos.filter((t) => t.fixStatus !== '已完成' && t.fixStatus !== '已取消').length
-    return pendingDirections + activeTodos
-  }, [directions, todos])
+  const pendingOpsCount = useMemo(
+    () => packs.filter((p) => p.status === 'open').length,
+    [packs],
+  )
 
-  const openProductCanvas = useCallback(
-    (params: OpenProductCanvasParams) => {
-      const product = params.product || null
-      const productName = (product?.name || params.productName || '未命名产品').trim()
-      const industry = inferIndustry(productName, product?.industry)
-      const draftId = `draft-${params.mode}-${product?.id || Date.now()}`
-      const promptText =
-        params.extraPrompt?.trim() ||
-        (params.mode === 'optimize'
-          ? `优化已有产品「${productName}」的产品详情与摘要`
-          : `为新产品「${productName}」生成完整产品详情与摘要`)
+  const addKnowledgeFact = useCallback(
+    (fact: Omit<KnowledgeFact, 'id' | 'updatedAt' | 'status'>) => {
+      setKnowledgeFacts((prev) => {
+        const idx = prev.findIndex((f) => f.label === fact.label)
+        const nextFact: KnowledgeFact = {
+          ...fact,
+          id: idx >= 0 ? prev[idx].id : `kf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          status: 'ready',
+          updatedAt: formatNowTime(),
+          isFresh: true,
+        }
+        if (idx >= 0) {
+          return prev.map((item, i) => (i === idx ? nextFact : item))
+        }
+        return [nextFact, ...prev]
+      })
+      setHandoverLogCount((c) => c + 1)
+    },
+    [],
+  )
 
-      const nextDraft: PdpContentDraft = {
+  const deferPack = useCallback(
+    (packId: string) => {
+      setPacks((prev) => prev.map((p) => (p.id === packId ? { ...p, status: 'deferred' } : p)))
+      showToast('已将该作战包标记为暂缓，后续可随时在筛选中恢复处理')
+    },
+    [showToast],
+  )
+
+  const completePack = useCallback((packId: string) => {
+    setPacks((prev) => prev.map((p) => (p.id === packId ? { ...p, status: 'done' } : p)))
+  }, [])
+
+  const updateBatchJob = useCallback((updater: (prev: BatchJob) => BatchJob) => {
+    setBatchJob((prev) => updater(prev))
+  }, [])
+
+  const publishBatchGreenItems = useCallback(
+    (rowIds: string[], includeExtra: boolean): number => {
+      const targetRows = batchJob.rows.filter((r) => rowIds.includes(r.id) && r.risk === 'green' && !r.published)
+      const extraNewlyPublished = includeExtra && batchJob.publishedGreenCount === 0 ? batchJob.extraCount : 0
+      const totalNewlyPublished = targetRows.length + extraNewlyPublished
+      if (totalNewlyPublished === 0) return 0
+
+      const nowStr = formatNowTime()
+      setBatchJob((prev) => ({
+        ...prev,
+        publishedGreenCount: prev.publishedGreenCount + totalNewlyPublished,
+        rows: prev.rows.map((r) => (rowIds.includes(r.id) && r.risk === 'green' ? { ...r, published: true } : r)),
+        updatedAt: nowStr,
+      }))
+
+      // 更新产品达标进度、Credits 计费与交接单
+      setAiCompliantCount((c) => Math.min(TOTAL_SITE_SKUS, c + totalNewlyPublished))
+      setCreditsBalance((b) => Math.max(0, b - totalNewlyPublished))
+      setCreditsUsed((u) => u + totalNewlyPublished)
+      setHandoverLogCount((h) => h + totalNewlyPublished)
+
+      // 同步写入内容资产库
+      setAssets((prev) => {
+        const next = [...prev]
+        targetRows.forEach((r) => {
+          const existingIdx = next.findIndex((a) => a.productId === r.productId)
+          const assetRow: ContentAsset = {
+            id: existingIdx >= 0 ? next[existingIdx].id : `asset-batch-${r.id}`,
+            title: r.name,
+            skuCode: r.code,
+            productId: r.productId,
+            type: 'product',
+            sourceLabel: '批量补参台 (AI Ready)',
+            progress: 'published',
+            versionTag: '绿灯批发布',
+            updatedAt: nowStr,
+            knowledgeDep: 'complete',
+            knowledgeDepText: '事实 100% 有出处',
+            langs: { zh: 'published', en: batchJob.targetLangs.en ? 'draft' : 'missing' },
+            metricTag: '刚上线 · 已回写 AI Ready',
+            metricTone: 'ok',
+          }
+          if (existingIdx >= 0) next[existingIdx] = assetRow
+          else next.unshift(assetRow)
+        })
+        return next
+      })
+
+      // 将共用事实写入知识库（生产即沉淀）
+      if (batchJob.syncToKb) {
+        batchJob.sharedFacts
+          .filter((f) => f.value.trim())
+          .forEach((f) => {
+            if (f.key === 'packaging' || f.key === 'standard_finish') {
+              addKnowledgeFact({
+                domain: 'product',
+                label: f.label,
+                value: f.value.trim(),
+                quote: `“${f.value.trim()}”（来自「${batchJob.seriesName}」批量补参沉淀，24 篇复用）`,
+                sourceLabel: '批量补参台 · 生产即沉淀',
+              })
+            }
+          })
+      }
+
+      // 更新作战包状态
+      setPacks((prev) =>
+        prev.map((p) => {
+          if (p.id !== 'pack-batch-bolts') return p
+          const remaining = Math.max(0, 24 - (batchJob.publishedGreenCount + totalNewlyPublished))
+          return remaining === 0
+            ? { ...p, status: 'done' }
+            : {
+                ...p,
+                badge: `批量治理 · 剩 ${remaining} 篇待审`,
+                readinessLine: `已绿灯批发布 ${batchJob.publishedGreenCount + totalNewlyPublished} 篇并回写 AI Ready，剩余黄/红灯需确认后发布`,
+              }
+        }),
+      )
+
+      showToast(
+        `已一键发布 ${totalNewlyPublished} 篇绿灯产品详情（扣 ${totalNewlyPublished} Credits），同步回写 AI Ready 并沉淀共用事实至企业知识库`,
+      )
+      return totalNewlyPublished
+    },
+    [addKnowledgeFact, batchJob, showToast],
+  )
+
+  const openProductCanvas = useCallback((params: OpenProductCanvasParams) => {
+    const product = params.product || null
+    const productName = (product?.name || params.productName || '未命名产品').trim()
+    const industry = inferIndustry(productName, product?.industry)
+    const draftId = `draft-${params.mode}-${product?.id || Date.now()}`
+    const promptText =
+      params.extraPrompt?.trim() ||
+      (params.mode === 'optimize'
+        ? `优化已有产品「${productName}」的产品详情与摘要`
+        : `为新产品「${productName}」生成完整产品详情与摘要`)
+
+    const nextDraft: PdpContentDraft = {
+      draftId,
+      mode: params.mode,
+      source: params.source || 'content_center',
+      productId: product?.id || `new-${Date.now()}`,
+      productName,
+      categoryName: product?.category || industry,
+      industry,
+      originalSummary: product?.summary || '',
+      originalHtml: product?.contentHtml || '',
+      summary: product?.summary || '',
+      contentHtml: product?.contentHtml || '',
+      extraText: params.extraPrompt?.trim() || '',
+      uploadedFileName: params.uploadedFileName || '',
+      uploadedText: params.uploadedText || '',
+      keywords: '',
+      strategy: 'honest_placeholder',
+      enableWebSearch: Boolean(params.enableWebSearch),
+      aiReadyContext: null,
+      strategyContext: params.strategyContext || null,
+      versions: [],
+      activeVersionId: '',
+      versionAligned: true,
+      manualEdited: false,
+      refineRounds: 0,
+      placeholderCount: 0,
+      messages: [
+        {
+          id: `m-${Date.now()}`,
+          role: 'user',
+          text: promptText,
+          ts: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+        },
+      ],
+      updatedAt: formatNowTime(),
+      autoGenerate: params.autoGenerate !== false,
+      initialPrompt: promptText,
+    }
+
+    setDrafts((prev) => [nextDraft, ...prev.filter((d) => d.draftId !== draftId)])
+    setView({
+      name: 'canvas',
+      draftId,
+      returnTo: params.returnTo || 'war-room',
+      openDiff: params.openDiff,
+    })
+  }, [])
+
+  const openGate2PackInCanvas = useCallback(
+    (packId: string) => {
+      const targetProdId = packId === 'pack-decay-nut' ? 'nut-0' : 'bolt-1'
+      const matched = products.find((p) => p.id === targetProdId) || products[0]
+      if (!matched) return
+      const isDecay = packId === 'pack-decay-nut'
+      openProductCanvas({
+        mode: 'optimize',
+        product: matched,
+        source: 'strategy_handoff',
+        returnTo: 'war-room',
+        openDiff: !isDecay,
+        extraPrompt: isDecay
+          ? '修复规格表空单元格，补齐 M12 齿面法兰防松原理与华东自动化成套厂 99.7% 合格率案例，降低 74% 跳出率'
+          : '首屏前置 C25 混凝土 Ø12 钻孔规范、25–30 N·m 推荐扭矩与 48h 现货发出承诺，提升 21.9% 有效浏览率',
+        strategyContext: isDecay
+          ? {
+              focusKey: 'decay-nut-0',
+              from: 'T+14 效果回流',
+              title: '法兰螺母 M12 高跳出二次优化',
+              targetUrl: '/product_detail/nut-0.html',
+              note: '近 14 天跳出率 74%，补全公称规格表并注入真实交付案例',
+              highlights: [
+                {
+                  tag: '规格补全',
+                  label: '补齐空规格表',
+                  before: '公称规格 / 法兰外径单元格为空',
+                  after: '明确 M12 齿面防松结构与适用标准，缺失项诚实标注',
+                },
+                {
+                  tag: '信任背书',
+                  label: '引用脱敏案例',
+                  before: '缺少真实客户验证数据',
+                  after: '注入知识画像：华东自动化设备成套厂批次合格率 99.7%',
+                },
+              ],
+            }
+          : {
+              focusKey: 'gate2-bolt-1',
+              from: '访客洞察派单 · Gate 1 已批',
+              title: '膨胀螺栓 M10×80 首屏止血整改',
+              targetUrl: '/product_detail/bolt-1.html',
+              note: '主指标已冻住（有效浏览率 · T+7 复盘）；首屏突出钻孔参数、抗腐蚀与 48h 发货周期',
+              highlights: [
+                {
+                  tag: '首屏止血',
+                  label: '前置核心承载与钻孔规范',
+                  before: '首屏仅有泛泛“品质可靠、技术先进”',
+                  after: '首屏清晰呈现 Q235 碳钢镀锌、Ø12 钻孔（C25 以上）、48h 现货直发',
+                },
+                {
+                  tag: '事实溯源',
+                  label: '注入 ISO 9001 与质保承诺',
+                  before: '无认证与售后说明',
+                  after: '自动挂载知识画像：ISO 9001 / CE 认证、12 个月质保与 24h 技术响应',
+                },
+              ],
+            },
+      })
+    },
+    [openProductCanvas, products],
+  )
+
+  const openBatchRowInCanvas = useCallback(
+    (row: BatchSkuRow) => {
+      const matched = products.find((p) => p.id === row.productId) || null
+      const draftId = `draft-batch-${row.id}`
+      const cleanNote =
+        row.risk === 'red'
+          ? `红灯处置：${row.riskReason || '请脱敏未授权客户全称后确认发布'}`
+          : row.risk === 'yellow'
+            ? `黄灯补参：缺失 ${row.placeholderLabels.join('、')}，请补充或剔除后发布`
+            : `来自批量审核台抽检精修（绿灯）`
+
+      const v1Label = 'V1'
+      const v1Id = `v1-batch-${row.id}`
+      const draft: PdpContentDraft = {
         draftId,
-        mode: params.mode,
-        source: 'content_center',
-        productId: product?.id || `new-${Date.now()}`,
-        productName,
-        categoryName: product?.category || industry,
-        industry,
-        originalSummary: product?.summary || '',
-        originalHtml: product?.contentHtml || '',
-        summary: product?.summary || '',
-        contentHtml: product?.contentHtml || '',
-        extraText: params.extraPrompt?.trim() || '',
-        uploadedFileName: params.uploadedFileName || '',
-        uploadedText: params.uploadedText || '',
+        mode: 'optimize',
+        source: 'ai_ready_optimize',
+        productId: row.productId,
+        productName: row.name,
+        categoryName: row.category,
+        industry: '紧固件',
+        originalSummary: matched?.summary || '',
+        originalHtml: matched?.contentHtml || row.originalHtml,
+        summary: row.summary,
+        contentHtml: row.generatedHtml,
+        extraText: `材质：${row.material || '待补'}；尺寸：${row.dimension || '待补'}；扭矩：${row.torque || '待补'}`,
+        uploadedFileName: '',
+        uploadedText: '',
         keywords: '',
         strategy: 'honest_placeholder',
-        enableWebSearch: Boolean(params.enableWebSearch),
-        aiReadyContext: null,
-        strategyContext: null,
-        versions: [],
-        activeVersionId: '',
+        enableWebSearch: false,
+        aiReadyContext: {
+          source: 'ai_ready_batch',
+          productId: row.productId,
+          productName: row.name,
+          industry: '紧固件',
+          modules: row.qualifiedModules.map((m, idx) => ({
+            id: `qm-${idx}`,
+            name: m,
+            status: 'pass',
+          })),
+        },
+        strategyContext: {
+          focusKey: row.id,
+          from: '批量审核台 · 单篇精修',
+          title: row.name,
+          note: cleanNote,
+        },
+        versions: [
+          {
+            id: v1Id,
+            label: v1Label,
+            summary: row.summary,
+            html: row.generatedHtml,
+            note: '批量并发生成首稿',
+            createdAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+          },
+        ],
+        activeVersionId: v1Id,
         versionAligned: true,
         manualEdited: false,
         refineRounds: 0,
-        placeholderCount: 0,
+        placeholderCount: row.placeholderLabels.length,
         messages: [
           {
-            id: `m-${Date.now()}`,
-            role: 'user',
-            text: promptText,
+            id: `m-br-${Date.now()}`,
+            role: 'assistant',
+            text: `已从批量审核台载入「${row.name}」。${cleanNote}`,
+            versionId: v1Id,
+            versionLabel: v1Label,
             ts: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
           },
         ],
         updatedAt: formatNowTime(),
-        autoGenerate: params.autoGenerate !== false,
-        initialPrompt: promptText,
+        autoGenerate: false,
       }
 
-      setDrafts((prev) => [nextDraft, ...prev.filter((d) => d.draftId !== draftId)])
-      setView({ name: 'canvas', draftId })
+      setDrafts((prev) => [draft, ...prev.filter((d) => d.draftId !== draftId)])
+      setView({ name: 'canvas', draftId, returnTo: 'batch' })
     },
-    [],
+    [products],
   )
 
   const openTodoInCanvas = useCallback(
@@ -594,7 +949,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const draftId = `draft-todo-${td.id}`
       const existing = drafts.find((d) => d.draftId === draftId)
       if (existing) {
-        setView({ name: 'canvas', draftId })
+        setView({ name: 'canvas', draftId, returnTo: 'war-room' })
         return
       }
       const cleanName = td.title.replace(/（修正：.*?）/g, '').trim()
@@ -642,15 +997,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         autoGenerate: true,
       }
       setDrafts((prev) => [nextDraft, ...prev])
-      setView({ name: 'canvas', draftId })
+      setView({ name: 'canvas', draftId, returnTo: 'war-room' })
     },
     [drafts, todos],
   )
 
-  const openExistingDraft = useCallback((draftId: string) => {
-    setDraftsDrawerOpen(false)
-    setView({ name: 'canvas', draftId })
-  }, [])
+  const openExistingDraft = useCallback(
+    (draftId: string, returnTo: 'war-room' | 'batch' | 'assets' | 'topic-cluster' = 'assets') => {
+      setDraftsDrawerOpen(false)
+      setView({ name: 'canvas', draftId, returnTo })
+    },
+    [],
+  )
 
   const saveDraft = useCallback((updated: PdpContentDraft) => {
     setDrafts((prev) => {
@@ -660,19 +1018,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         autoGenerate: updated.versions.length === 0 && updated.autoGenerate,
       }
       const exists = prev.some((d) => d.draftId === updated.draftId)
-      return exists
-        ? prev.map((d) => (d.draftId === updated.draftId ? stamped : d))
-        : [stamped, ...prev]
+      return exists ? prev.map((d) => (d.draftId === updated.draftId ? stamped : d)) : [stamped, ...prev]
     })
   }, [])
 
-  const deleteDraft = useCallback(
-    (draftId: string) => {
-      setDrafts((prev) => prev.filter((d) => d.draftId !== draftId))
-      setView((cur) => (cur.name === 'canvas' && cur.draftId === draftId ? { name: 'create' } : cur))
-    },
-    [],
-  )
+  const deleteDraft = useCallback((draftId: string) => {
+    setDrafts((prev) => prev.filter((d) => d.draftId !== draftId))
+    setView((cur) => (cur.name === 'canvas' && cur.draftId === draftId ? { name: 'war-room' } : cur))
+  }, [])
 
   const publishProductDraft = useCallback(
     ({
@@ -711,8 +1064,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           id: target.productId,
           name: target.productName,
           code: `YT-${Math.floor(1000 + Math.random() * 9000)}`,
-          category: target.categoryName || target.industry || '产品中心',
-          industry: target.industry || '通用工业品',
+          category: target.categoryName || target.industry || '紧固件',
+          industry: target.industry || '紧固件',
           publishedAt: TODAY,
           publishTime: nowStr,
           views: 0,
@@ -726,7 +1079,49 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return [publishedRecord, ...prev]
       })
 
-      // 同步计入内容中心已发布台账与统计
+      setAiCompliantCount((c) => Math.min(TOTAL_SITE_SKUS, c + 1))
+      setCreditsBalance((b) => Math.max(0, b - 1))
+      setCreditsUsed((u) => u + 1)
+      setHandoverLogCount((h) => h + 1)
+
+      // 同步批量台中的对应红/黄灯行状态为绿灯已发布
+      setBatchJob((prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) =>
+          r.productId === target.productId
+            ? { ...r, risk: 'green', riskReason: undefined, placeholderLabels: [], published: true, generatedHtml: cleanHtml, summary: cleanSummary }
+            : r,
+        ),
+      }))
+
+      // 同步更新作战台对应待办包
+      setPacks((prev) =>
+        prev.map((p) => (p.targetId === target.productId ? { ...p, status: 'done' } : p)),
+      )
+
+      // 同步更新内容资产库
+      setAssets((prev) => {
+        const idx = prev.findIndex((a) => a.productId === target.productId || a.title === target.productName)
+        const nextRow: ContentAsset = {
+          id: idx >= 0 ? prev[idx].id : `asset-pub-${Date.now()}`,
+          title: target.productName,
+          skuCode: idx >= 0 ? prev[idx].skuCode : undefined,
+          productId: target.productId,
+          type: 'product',
+          sourceLabel: target.strategyContext?.from || '内容中心精修画布',
+          progress: 'published',
+          versionTag: '已上线',
+          updatedAt: nowStr,
+          knowledgeDep: 'complete',
+          knowledgeDepText: '事实 100% 完整',
+          langs: { zh: 'published', en: idx >= 0 ? prev[idx].langs.en || 'missing' : 'missing' },
+          metricTag: '刚发布 · T+7 自动复盘已开启',
+          metricTone: 'ok',
+        }
+        if (idx >= 0) return prev.map((a, i) => (i === idx ? nextRow : a))
+        return [nextRow, ...prev]
+      })
+
       setItems((prev) => [
         {
           id: `pdp-pub-${Date.now()}`,
@@ -748,15 +1143,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         fixed: target.mode === 'optimize' ? prev.fixed + 1 : prev.fixed,
       }))
 
-      // 若来源于待办，清除对应待办项
       if (target.strategyContext?.todoId) {
         setTodos((prev) => prev.filter((x) => x.id !== target.strategyContext!.todoId))
       }
 
-      // 发布完成后从草稿箱移除
       setDrafts((prev) => prev.filter((d) => d.draftId !== draftId))
 
-      // 通知 5176 宿主同步 AI Ready、增长首页与 5174 产品库
       if (window.parent && window.parent !== window) {
         const missingModuleIds = (target.aiReadyContext?.modules || [])
           .filter((m) => m.status === 'missing')
@@ -796,6 +1188,241 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [drafts],
   )
 
+  const createTopicClusterFromPrompt = useCallback(
+    (prompt: string): TopicCluster => {
+      const clean = prompt.trim() || '不锈钢高强紧固件防腐与选型专题'
+      const shortTitle = clean.length > 26 ? `${clean.slice(0, 26)}…` : clean
+      const cluster: TopicCluster = {
+        id: `cluster-${Date.now()}`,
+        title: `专题矩阵：${shortTitle}`,
+        sourceLabel: '运营主动规划',
+        anchorProductId: 'bolt-0',
+        anchorProductName: '六角螺栓 M8×30 / 膨胀螺栓 M10×80',
+        publishChannel: '选型指南 / 常见问题',
+        sites: ['中文站', '英语站'],
+        cadence: '每周三、六 10:00（4 篇确定性矩阵）',
+        autoGreenGate: true,
+        status: 'active',
+        items: [
+          {
+            id: `tc-new-1-${Date.now()}`,
+            seq: 1,
+            title: `${shortTitle} — 核心标准与工况选型指南`,
+            targetKeyword: '选型指南 / 工况适配',
+            contentType: '选型指南',
+            factStatus: 'ready',
+            factDetail: '已自动命中企业知识画像 6 项事实',
+            scheduledDate: '2026-12-20',
+            status: 'scheduled',
+            risk: 'green',
+          },
+          {
+            id: `tc-new-2-${Date.now()}`,
+            seq: 2,
+            title: `${shortTitle} — 常见材质与防腐工艺成本对比`,
+            targetKeyword: '材质对比 / 防腐等级',
+            contentType: '对比文章',
+            factStatus: 'ready',
+            factDetail: '已命中镀锌 ≥48h / 达克罗 ≥500h 工艺事实',
+            scheduledDate: '2026-12-23',
+            status: 'scheduled',
+            risk: 'green',
+          },
+          {
+            id: `tc-new-3-${Date.now()}`,
+            seq: 3,
+            title: `${shortTitle} — 采购与工程验收高频 FAQ（3 条）`,
+            targetKeyword: '采购 FAQ / 批次检验',
+            contentType: '官网FAQ',
+            factStatus: 'ready',
+            factDetail: '100% 来源官网现有产品与售后档案',
+            scheduledDate: '2026-12-27',
+            status: 'scheduled',
+            risk: 'green',
+          },
+          {
+            id: `tc-new-4-${Date.now()}`,
+            seq: 4,
+            title: `${shortTitle} — 非标定制图纸与最小起订量说明`,
+            targetKeyword: '非标定制 / MOQ',
+            contentType: '选型指南',
+            factStatus: 'missing_fact',
+            factDetail: '缺 1 项事实：非标定制最小起订量与打样周期',
+            scheduledDate: '2026-12-30',
+            status: 'pending_fill',
+            risk: 'yellow',
+          },
+        ],
+      }
+      setTopicClusters((prev) => [cluster, ...prev])
+      showToast(`已生成确定性专题矩阵（4 篇），发射前 24h 自动跑事实门禁，绝不盲发水文`)
+      return cluster
+    },
+    [showToast],
+  )
+
+  const resolveClusterItemFact = useCallback(
+    (clusterId: string, itemId: string, suppliedFact: string) => {
+      const val = suppliedFact.trim()
+      if (!val) return
+      setTopicClusters((prev) =>
+        prev.map((c) => {
+          if (c.id !== clusterId) return c
+          return {
+            ...c,
+            items: c.items.map((it) =>
+              it.id === itemId
+                ? {
+                    ...it,
+                    factStatus: 'ready',
+                    factDetail: `已补充事实：${val}`,
+                    status: 'scheduled',
+                    risk: 'green',
+                  }
+                : it,
+            ),
+          }
+        }),
+      )
+      addKnowledgeFact({
+        domain: 'product',
+        label: '专题补录业务事实',
+        value: val,
+        quote: `“${val}”（来自专题排产事实补齐，已同步沉淀）`,
+        sourceLabel: '专题排产 · 生产即沉淀',
+      })
+      showToast('缺失事实已补齐并同步沉淀进企业知识库，该篇目已转为 [绿灯] 排期')
+    },
+    [addKnowledgeFact, showToast],
+  )
+
+  const toggleClusterPause = useCallback((clusterId: string) => {
+    setTopicClusters((prev) =>
+      prev.map((c) =>
+        c.id === clusterId ? { ...c, status: c.status === 'paused' ? 'active' : 'paused' } : c,
+      ),
+    )
+  }, [])
+
+  const run24hGatePrecheck = useCallback(
+    (clusterId: string): string => {
+      const cluster = topicClusters.find((c) => c.id === clusterId)
+      if (!cluster) return ''
+      const greenCount = cluster.items.filter((i) => i.status === 'scheduled' && i.risk === 'green').length
+      const blockedCount = cluster.items.filter((i) => i.risk !== 'green' && i.status !== 'published').length
+      const msg = `24h 预检完成：${greenCount} 篇 [绿灯] 可按期自动上线；${blockedCount} 篇因缺事实/缺授权已自动拦截，已推送至「作战台」待人工处理`
+      showToast(msg)
+      return msg
+    },
+    [showToast, topicClusters],
+  )
+
+  const deriveEnglishAsset = useCallback(
+    (assetId: string) => {
+      setAssets((prev) =>
+        prev.map((a) =>
+          a.id === assetId
+            ? {
+                ...a,
+                langs: { ...a.langs, en: 'draft' },
+                metricTag: '已按术语库派生英语站草稿（待核对发布）',
+                metricTone: 'info',
+              }
+            : a,
+        ),
+      )
+      showToast('已按企业术语库（Hex Bolt / Expansion Anchor）锁定专业译名，生成英语站草稿')
+    },
+    [showToast],
+  )
+
+  const deriveFaqsFromProduct = useCallback(
+    (productName: string) => {
+      const nowStr = formatNowTime()
+      setAssets((prev) => [
+        {
+          id: `asset-faq-derived-${Date.now()}`,
+          title: `${productName} 采购选型与安装高频问答（3 条）`,
+          type: 'faq',
+          sourceLabel: '单篇详情一源多用派生',
+          progress: 'published',
+          versionTag: '已上线 · JSON-LD',
+          updatedAt: nowStr,
+          knowledgeDep: 'complete',
+          knowledgeDepText: '100% 源自已发布详情页',
+          langs: { zh: 'published', en: 'missing' },
+          metricTag: '已同步写入官网常见问题并生效',
+          metricTone: 'ok',
+        },
+        ...prev,
+      ])
+      setSinglePointStatus((prev) => ({
+        ...prev,
+        faqPublished: Math.min(prev.faqTarget, prev.faqPublished + 3),
+      }))
+      showToast(`已基于「${productName}」拆出 3 条官网 FAQ 并同步至内容资产库`)
+    },
+    [showToast],
+  )
+
+  const completeFaqSinglePoint = useCallback(() => {
+    const missing = Math.max(0, singlePointStatus.faqTarget - singlePointStatus.faqPublished)
+    if (missing === 0) return
+    const nowStr = formatNowTime()
+    setSinglePointStatus((prev) => ({ ...prev, faqPublished: prev.faqTarget }))
+    setHandoverLogCount((h) => h + 1)
+    setAssets((prev) => [
+      {
+        id: `asset-faq-inc-${Date.now()}`,
+        title: `官网增量 FAQ 补齐包（新增 ${missing} 条 · 达标 20/20 条）`,
+        type: 'faq',
+        sourceLabel: 'AI Ready 单点工具（增量生成）',
+        progress: 'published',
+        versionTag: '20/20 达标',
+        updatedAt: nowStr,
+        knowledgeDep: 'complete',
+        knowledgeDepText: '100% 来源官网已有页面 · 自动去重',
+        langs: { zh: 'published', en: 'missing' },
+        metricTag: '已写入常见问题 · JSON-LD 已生效',
+        metricTone: 'ok',
+      },
+      ...prev,
+    ])
+    showToast(`单点 FAQ 引擎已基于官网语料增量生成 ${missing} 条并发布（20/20 达标），已同步写入客户交接单`)
+  }, [showToast, singlePointStatus.faqPublished, singlePointStatus.faqTarget])
+
+  const extractCertSinglePoint = useCallback(() => {
+    if (singlePointStatus.certExtracted) return
+    const nowStr = formatNowTime()
+    setSinglePointStatus((prev) => ({ ...prev, certPendingCount: 0, certExtracted: true }))
+    setHandoverLogCount((h) => h + 1)
+    addKnowledgeFact({
+      domain: 'certificate',
+      label: 'ISO 9001:2015 证书结构化档案',
+      value: '证书号 CN-2025-YT8891 · 发证机构：中质协质量保证中心 · 有效期至 2028-06 · 附国家认监委官方核验操作指引',
+      quote: '“通过荣誉资质应用(196602)看图提取：证书编号 CN-2025-YT8891，有效期至 2028-06，支持官方查验。”',
+      sourceLabel: '荣誉资质应用 (196602) 沉淀',
+    })
+    setAssets((prev) =>
+      prev.map((a) =>
+        a.id === 'asset-cert-iso'
+          ? {
+              ...a,
+              progress: 'published',
+              versionTag: '4 张已结构化',
+              updatedAt: nowStr,
+              knowledgeDep: 'complete',
+              knowledgeDepText: '已生成表格与官方核验指引，并反哺知识库',
+              langs: { zh: 'published' },
+              metricTag: 'AI Ready 资质项已达标 · 全站可引用',
+              metricTone: 'ok',
+            }
+          : a,
+      ),
+    )
+    showToast('荣誉资质(196602)已提取 4 张证书结构化表格与官方核验链接，并自动沉淀入企业知识库')
+  }, [addKnowledgeFact, showToast, singlePointStatus.certExtracted])
+
   const openInPortalProduct = useCallback(
     (params: {
       mode: 'edit' | 'create'
@@ -814,7 +1441,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             product: {
               id: params.productId || '',
               title: params.productName,
-              categoryName: params.categoryName || params.industry || '产品中心',
+              categoryName: params.categoryName || params.industry || '紧固件',
               industry: params.industry || '',
               summary: params.summary,
               contentHtml: params.contentHtml,
@@ -822,28 +1449,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           },
           '*',
         )
+      } else {
+        showToast(`已准备带入数字门户「${params.productName}」编辑页（独立预览模式下已模拟联动）`)
       }
+    },
+    [showToast],
+  )
+
+  const returnToAiReady = useCallback(
+    (productId?: string) => {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'growth-return-ai-ready', productId }, '*')
+        return
+      }
+      setView({ name: 'war-room' })
     },
     [],
   )
-
-  const returnToAiReady = useCallback((productId?: string) => {
-    if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: 'growth-return-ai-ready', productId }, '*')
-      return
-    }
-    setView({ name: 'create' })
-  }, [])
 
   const returnToGrowthHome = useCallback(() => {
     if (window.parent && window.parent !== window) {
       window.parent.postMessage({ type: 'growth-navigate', view: 'dashboard' }, '*')
       return
     }
-    setView({ name: 'ops' })
+    setView({ name: 'war-room' })
   }, [])
 
-  // —— 原 5178 任务与待办动作 ——
+  // —— 保留原任务与待办兼容方法 ——
   const confirmDirection = (id: string) => {
     const d = directions.find((x) => x.id === id)
     if (!d) return
@@ -884,17 +1516,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       { ...t, id: tid, taskNo: genTaskNo(), createdAt: TODAY, from: strategyFocusKey ? 'agent' : 'manual', status },
       ...prev,
     ])
-    if (strategyFocusKey && window.parent && window.parent !== window) {
-      window.parent.postMessage(
-        {
-          type: 'growth-flow-update',
-          action: 'publish',
-          focusKey: strategyFocusKey,
-          title: t.title,
-        },
-        '*',
-      )
-    }
     return tid
   }
 
@@ -930,32 +1551,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       ...prev,
     ])
-    setStats((prev) => ({
-      ...prev,
-      total: prev.total + 1,
-      thisWeek: prev.thisWeek + 1,
-      thisMonth: prev.thisMonth + 1,
-      fixed: td.source === 'behavior-fix' ? prev.fixed + 1 : prev.fixed,
-    }))
   }
 
   const rejectTodo = (id: string) => {
     const td = todos.find((x) => x.id === id)
     if (!td) return
     setTodos((prev) => prev.filter((x) => x.id !== id))
-    setItems((prev) => [
-      {
-        id: 'todo-' + id,
-        title: td.title,
-        type: typeKey(td.type),
-        date: TODAY,
-        status: 'rejected',
-        tid: '',
-        strat: td.strat.map(stratKey),
-        body: '',
-      },
-      ...prev,
-    ])
   }
 
   const cancelFix = (id: string) => {
@@ -969,7 +1570,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const gotoKb = (id: string) => {
     const td = todos.find((x) => x.id === id)
     if (!td) return
-    alert('已打开知识库产品，请在「' + td.kbName + '」中补充对应内容')
+    showToast(`请补充知识库「${td.kbName}」后继续`)
   }
 
   const continueAfterKb = (id: string) => {
@@ -977,6 +1578,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }
 
   const value: StoreState = {
+    roleMode,
+    setRoleMode,
+    knowledgeFacts,
+    addKnowledgeFact,
+    packs,
+    deferPack,
+    completePack,
+    batchJob,
+    updateBatchJob,
+    publishBatchGreenItems,
+    topicClusters,
+    createTopicClusterFromPrompt,
+    resolveClusterItemFact,
+    toggleClusterPause,
+    run24hGatePrecheck,
+    assets,
+    deriveEnglishAsset,
+    deriveFaqsFromProduct,
+    singlePointStatus,
+    completeFaqSinglePoint,
+    extractCertSinglePoint,
+    aiCompliantCount,
+    totalSiteSkus: TOTAL_SITE_SKUS,
+    creditsBalance,
+    creditsUsed,
+    handoverLogCount,
+    newCreationOpen,
+    setNewCreationOpen,
+    toastMessage,
+    showToast,
     tasks,
     items,
     todos,
@@ -995,6 +1626,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     handoffIntent,
     navigate,
     openProductCanvas,
+    openBatchRowInCanvas,
+    openGate2PackInCanvas,
     openTodoInCanvas,
     openExistingDraft,
     saveDraft,

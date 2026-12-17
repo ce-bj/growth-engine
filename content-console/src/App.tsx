@@ -1,12 +1,12 @@
 import { StoreProvider, useStore } from './store'
 import { TopNav } from './components/TopNav'
 import { DraftsDrawer } from './components/DraftsDrawer'
-import { ContentCenterHome } from './components/ContentCenterHome'
+import { WarRoomView } from './components/WarRoomView'
+import { BatchWorkbenchView } from './components/BatchWorkbenchView'
+import { TopicClusterView } from './components/TopicClusterView'
+import { AssetLibraryView } from './components/AssetLibraryView'
+import { NewCreationModal } from './components/NewCreationModal'
 import { ProductDetailCanvas } from './components/ProductDetailCanvas'
-import { DataBar } from './components/DataBar'
-import { ColdStart } from './components/ColdStart'
-import { TodoArea } from './components/TodoArea'
-import { TaskArea } from './components/TaskArea'
 import { DataListView } from './components/DataListView'
 import { TaskListView } from './components/TaskListView'
 import { TaskDetailView } from './components/TaskDetailView'
@@ -22,7 +22,7 @@ export function App() {
 }
 
 function Shell() {
-  const { view } = useStore()
+  const { view, toastMessage, showToast } = useStore()
   const isCanvas = view.name === 'canvas'
   const popup = new URLSearchParams(window.location.search).get('popup') === '1'
 
@@ -30,15 +30,25 @@ function Shell() {
     <div className={`app-shell${isCanvas ? ' is-canvas-mode' : ''}${popup ? ' is-popup' : ''}`}>
       {popup ? null : <TopNav />}
       {popup ? null : <DraftsDrawer />}
+      {popup ? null : <NewCreationModal />}
+
       <main className={`app-main${isCanvas ? ' is-canvas-main' : ''}`}>
-        {view.name === 'create' && (
-          <ContentCenterHome
-            prefillPlan={view.prefillPlan}
-            strategyFocusKey={view.strategyFocusKey}
+        {(view.name === 'war-room' || view.name === 'create' || view.name === 'ops') && (
+          <WarRoomView />
+        )}
+        {view.name === 'batch' && <BatchWorkbenchView initialStep={view.initialStep} />}
+        {view.name === 'topic-cluster' && (
+          <TopicClusterView prefillPrompt={view.prefillPrompt} />
+        )}
+        {view.name === 'assets' && <AssetLibraryView initialType={view.filterType} />}
+        {view.name === 'canvas' && (
+          <ProductDetailCanvas
+            draftId={view.draftId}
+            returnTo={view.returnTo}
+            initialDiffOpen={view.openDiff}
           />
         )}
-        {view.name === 'canvas' && <ProductDetailCanvas draftId={view.draftId} />}
-        {view.name === 'ops' && <OpsTasksHomeView />}
+        {/* 兼容保留的旧二级视图路由 */}
         {view.name === 'data-list' && <DataListView initialTab={view.scope} />}
         {view.name === 'task-list' && <TaskListView />}
         {view.name === 'task-detail' && <TaskDetailView id={view.id} />}
@@ -51,17 +61,15 @@ function Shell() {
         )}
         {view.name === 'task-log' && <TaskLogView id={view.id} />}
       </main>
-    </div>
-  )
-}
 
-function OpsTasksHomeView() {
-  return (
-    <>
-      <DataBar />
-      <ColdStart />
-      <TodoArea />
-      <TaskArea />
-    </>
+      {toastMessage && (
+        <div className="v2-toast" role="status" aria-live="polite">
+          <span>{toastMessage}</span>
+          <button type="button" onClick={() => showToast('')} aria-label="关闭通知">
+            ×
+          </button>
+        </div>
+      )}
+    </div>
   )
 }

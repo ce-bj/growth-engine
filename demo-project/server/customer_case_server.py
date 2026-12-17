@@ -20,7 +20,7 @@ load_env_file(DEMO_ROOT / ".env.server")
 import agentscope  # noqa: E402
 from customer_case_agent.agent import AGENT_NAME  # noqa: E402
 from customer_case_agent.config import active_model  # noqa: E402
-from customer_case_agent.runner import run_case  # noqa: E402
+from customer_case_agent.runner import analyze_material, run_case  # noqa: E402
 from customer_case_agent.trace_log import LOG_DIR, latest_seq, read_activity  # noqa: E402
 
 app = FastAPI(title="客户案例 Agent")
@@ -71,6 +71,19 @@ def trace_activity(trace_id: str, after: int = 0, peek: int = 0):
     if peek:
         return {"seq": latest_seq(trace_id), "lines": []}
     return read_activity(trace_id, after)
+
+
+class MaterialAnalyzeRequest(BaseModel):
+    rawText: str = ""
+    detectMulti: bool = True
+    extractFields: bool = False
+    categories: list[str] = Field(default_factory=list)
+
+
+@app.post("/api/customer-case/analyze-material")
+async def analyze(req: MaterialAnalyzeRequest):
+    result = await analyze_material(req.model_dump())
+    return JSONResponse(result, status_code=200 if result.get("ok") else 502)
 
 
 @app.post("/api/customer-case/run")

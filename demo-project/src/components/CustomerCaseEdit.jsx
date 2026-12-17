@@ -12,6 +12,12 @@ const TABS = [
   ["related", "相关"],
 ];
 
+const PC_PAGE_OPTIONS = [
+  ["", "请选择PC站展示页面"],
+  ["default", "案例详情默认模板"],
+  ["wide", "全宽案例模板"],
+];
+
 function blankCase() {
   return {
     id: "",
@@ -113,6 +119,8 @@ function IconButton({ title, children, onClick }) {
 export default function CustomerCaseEdit({ caseId, onBack }) {
   const [form, setForm] = useState(() => loadCase(caseId));
   const [tab, setTab] = useState("setting");
+  const [sideFold, setSideFold] = useState(false);
+  const [pageMenuOpen, setPageMenuOpen] = useState(false);
   const [addingCat, setAddingCat] = useState(false);
   const [catText, setCatText] = useState("");
   const [wide, setWide] = useState(false);
@@ -190,34 +198,10 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
           </svg>
           返回
         </button>
-        <strong>编辑数据</strong>
-        <div className="ccase-ai-entry-group">
-          <button
-            type="button"
-            className="ccase-ai-entry"
-            onClick={() => {
-              setAiEngine("local");
-              setAiOpen(true);
-            }}
-          >
-            <AiSpark />
-            客户案例一键优化
-          </button>
-          <button
-            type="button"
-            className="ccase-ai-entry"
-            onClick={() => {
-              setAiEngine("real");
-              setAiOpen(true);
-            }}
-          >
-            <AiSpark />
-            客户案例一键优化（真实Agent）
-          </button>
-        </div>
+        <strong>编辑 数据</strong>
       </header>
       <div className="ccase-body">
-        <aside className="ccase-side">
+        <aside className={`ccase-side${sideFold ? " is-fold" : ""}`}>
           <div className="ccase-tabs">
             {TABS.map(([id, label]) => (
               <button
@@ -226,6 +210,7 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
                 className={`ccase-tab${tab === id ? " is-on" : ""}`}
                 onClick={() => {
                   setTab(id);
+                  setSideFold(false);
                   if (id === "seo" || id === "tag") setAiUpdatedMeta(false);
                 }}
               >
@@ -252,46 +237,82 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
                   </button>
                 </div>
                 <div className="ccase-field">
-                  <div className="ccase-label"><span className="ccase-req">*</span>发布时间</div>
+                  <div className="ccase-label">发布时间</div>
                   <label className="ccase-time-input">
-                    <input className="ccase-input" value={form.publishedAt} onChange={(event) => patch({ publishedAt: event.target.value })} />
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden>
-                      <rect x="4" y="5" width="16" height="15" rx="1" />
-                      <path d="M8 3v4M16 3v4M4 10h16" />
+                      <circle cx="12" cy="12" r="8.5" />
+                      <path d="M12 7.5v4.8l3 2" />
                     </svg>
+                    <input className="ccase-input" value={form.publishedAt} placeholder="立即发布" onChange={(event) => patch({ publishedAt: event.target.value })} />
                   </label>
                 </div>
                 <div className="ccase-field">
                   <div className="ccase-label">访问量初始值</div>
                   <div className="ccase-views">
                     <input className="ccase-input" value={form.views} onChange={(event) => patch({ views: event.target.value })} />
-                    <span>真实访问量：{form.realViews || 0}</span>
+                    <span className="ccase-views-real">真实访问量:{form.realViews || 0}</span>
                   </div>
                 </div>
                 <div className="ccase-field">
                   <div className="ccase-label">详情展示页面</div>
                   <div className="ccase-pc">
                     <span>PC站</span>
-                    <select
-                      className={`ccase-select${form.page ? " has-value" : ""}`}
-                      value={form.page}
-                      onChange={(event) => patch({ page: event.target.value })}
+                    <div
+                      className="ccase-pc-select-wrap"
+                      tabIndex={-1}
+                      onBlur={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget)) {
+                          setPageMenuOpen(false);
+                        }
+                      }}
                     >
-                      <option value="">请选择PC站展示页面</option>
-                      <option value="default">案例详情默认模板</option>
-                      <option value="wide">全宽案例模板</option>
-                    </select>
+                      <button
+                        type="button"
+                        className={`ccase-select ccase-pc-trigger${form.page ? " has-value" : ""}`}
+                        aria-expanded={pageMenuOpen}
+                        onClick={() => setPageMenuOpen((open) => !open)}
+                      >
+                        <span>
+                          {PC_PAGE_OPTIONS.find(([value]) => value === form.page)?.[1] || "请选择PC站展示页面"}
+                        </span>
+                        <svg className={`ccase-pc-caret${pageMenuOpen ? " is-open" : ""}`} viewBox="0 0 12 12" aria-hidden>
+                          <path d="M2.2 4.2 6 8l3.8-3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                        </svg>
+                      </button>
+                      {pageMenuOpen && (
+                        <ul className="ccase-pc-menu" role="listbox">
+                          {PC_PAGE_OPTIONS.map(([value, label]) => (
+                            <li key={value || "empty"}>
+                              <button
+                                type="button"
+                                className={form.page === value ? "is-on" : undefined}
+                                onClick={() => {
+                                  patch({ page: value });
+                                  setPageMenuOpen(false);
+                                }}
+                              >
+                                {label}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                   </div>
                 </div>
                 <div className="ccase-field">
-                  <div className="ccase-label">访问权限</div>
-                  <div className="ccase-hint">以下访客可以查看此内容</div>
-                  <label className="ccase-radio">
+                  <div className="ccase-label-inline">
+                    <span>访问权限</span>
+                    <span className="ccase-hint">以下访客可以查看此内容</span>
+                  </div>
+                  <label className={`ccase-radio${form.access !== "specified" ? " is-on" : ""}`}>
                     <input type="radio" checked={form.access !== "specified"} onChange={() => patch({ access: "all" })} />
+                    <i className="ccase-radio-dot" aria-hidden />
                     全部访客
                   </label>
-                  <label className="ccase-radio">
+                  <label className={`ccase-radio${form.access === "specified" ? " is-on" : " is-muted"}`}>
                     <input type="radio" checked={form.access === "specified"} onChange={() => patch({ access: "specified" })} />
+                    <i className="ccase-radio-dot" aria-hidden />
                     指定访客
                   </label>
                   {form.access === "specified" && (
@@ -349,100 +370,183 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
             )}
             {tab === "related" && <div className="ccase-hint">暂无相关内容</div>}
           </div>
+          <button
+            type="button"
+            className="ccase-side-fold"
+            aria-label={sideFold ? "展开设置面板" : "收起设置面板"}
+            onClick={() => setSideFold((v) => !v)}
+          >
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+              {sideFold ? <path d="M4.5 2.2 8.2 6 4.5 9.8" /> : <path d="M7.5 2.2 3.8 6l3.7 3.8" />}
+            </svg>
+          </button>
         </aside>
         <section className="ccase-main">
           <div className="ccase-form">
-            <div className="ccase-field">
-              <div className="ccase-label"><span className="ccase-req">*</span>案例名称</div>
-              <div className="ccase-name-row">
-                <input className="ccase-input" value={form.name} onChange={(event) => patch({ name: event.target.value })} />
+            <div className="ccase-row">
+              <div className="ccase-k"><span className="ccase-req">*</span>案例名称</div>
+              <div className="ccase-v ccase-name-row">
+                <input className="ccase-input ccase-field-limit" value={form.name} onChange={(event) => patch({ name: event.target.value })} />
                 <button type="button" className="ccase-ai" onClick={() => setToast("标题优化下一步再接")}>AI标题优化</button>
               </div>
             </div>
-            <div className="ccase-field">
-              <div className="ccase-label">描述</div>
-              <textarea className="ccase-area" value={form.summary} onChange={(event) => patch({ summary: event.target.value })} />
+            <div className="ccase-row">
+              <div className="ccase-k">描述</div>
+              <div className="ccase-v">
+                <textarea className="ccase-area ccase-field-limit" value={form.summary} onChange={(event) => patch({ summary: event.target.value })} />
+              </div>
             </div>
-            <div className="ccase-field">
-              <div className="ccase-label">案例分类</div>
-              <div className="ccase-cats">
-                <div className="ccase-cat-box">
-                  {form.categories.map((category) => (
-                    <span key={category} className="ccase-chip">
-                      {category}
+            <div className="ccase-row">
+              <div className="ccase-k">案例分类</div>
+              <div className="ccase-v ccase-cats">
+                <div className="ccase-cat-box ccase-field-limit">
+                  <div className="ccase-cat-tags">
+                    {form.categories.map((category) => (
+                      <span key={category} className="ccase-chip">
+                        {category}
+                        <button
+                          type="button"
+                          aria-label={`移除${category}`}
+                          onClick={() => patch({ categories: form.categories.filter((item) => item !== category) })}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                    {addingCat && (
+                      <input
+                        className="ccase-cat-input"
+                        autoFocus
+                        value={catText}
+                        placeholder="分类名称"
+                        onChange={(event) => setCatText(event.target.value)}
+                        onBlur={commitCat}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            commitCat();
+                          }
+                        }}
+                      />
+                    )}
+                  </div>
+                  <div className="ccase-cat-suffix">
+                    {form.categories.length > 0 && (
                       <button
                         type="button"
-                        aria-label={`移除${category}`}
-                        onClick={() => patch({ categories: form.categories.filter((item) => item !== category) })}
+                        className="ccase-cat-clear"
+                        aria-label="清空分类"
+                        title="清空分类"
+                        onClick={() => patch({ categories: [] })}
                       >
                         ×
                       </button>
-                    </span>
-                  ))}
-                  {addingCat && (
-                    <input
-                      className="ccase-cat-input"
-                      autoFocus
-                      value={catText}
-                      placeholder="分类名称"
-                      onChange={(event) => setCatText(event.target.value)}
-                      onBlur={commitCat}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          commitCat();
-                        }
-                      }}
-                    />
-                  )}
+                    )}
+                    <svg className="ccase-cat-caret" viewBox="0 0 12 12" aria-hidden>
+                      <path d="M2.2 4.2 6 8l3.8-3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    </svg>
+                  </div>
                 </div>
                 <button type="button" className="ccase-link" onClick={() => setAddingCat(true)}>新增分类</button>
               </div>
             </div>
-            <div className="ccase-field">
-              <div className="ccase-label">图片</div>
-              <div
-                className="ccase-drop"
-                onDragOver={(event) => event.preventDefault()}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  const file = event.dataTransfer.files?.[0];
-                  if (!file) return;
-                  patch({ cover: URL.createObjectURL(file) });
-                }}
-              >
-                <p>可将本地文件拖到此处上传</p>
-                <div className="ccase-tiles">
-                  {form.cover ? (
-                    <div className="ccase-tile">
-                      {typeof form.cover === "string" ? <img src={form.cover} alt="" /> : <RoadThumb />}
-                    </div>
-                  ) : null}
-                  <button type="button" className="ccase-tile ccase-plus" aria-label="上传图片" onClick={() => fileRef.current?.click()}>+</button>
-                </div>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) patch({ cover: URL.createObjectURL(file) });
+            <div className="ccase-row">
+              <div className="ccase-k">图片</div>
+              <div className="ccase-v">
+                <div
+                  className="ccase-drop"
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    const file = event.dataTransfer.files?.[0];
+                    if (!file) return;
+                    patch({ cover: URL.createObjectURL(file) });
                   }}
-                />
+                >
+                  <p>可将本地文件拖到此处上传</p>
+                  <div className="ccase-tiles">
+                    {form.cover ? (
+                      <div className="ccase-tile">
+                        {typeof form.cover === "string" ? <img src={form.cover} alt="" /> : <RoadThumb />}
+                        <button
+                          type="button"
+                          className="ccase-tile-del"
+                          aria-label="移除图片"
+                          title="移除图片"
+                          onClick={() => patch({ cover: false })}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ) : null}
+                    <button type="button" className="ccase-tile ccase-plus" aria-label="上传图片" onClick={() => fileRef.current?.click()}>+</button>
+                  </div>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) patch({ cover: URL.createObjectURL(file) });
+                    }}
+                  />
+                </div>
               </div>
             </div>
-            <div className="ccase-field">
-              <div className="ccase-label">案例介绍</div>
-              <div className="ccase-intro-bar">
-                <div>
+            <div className="ccase-row">
+              <div className="ccase-k">案例介绍</div>
+              <div className="ccase-v">
+                <div className="ccase-intro-bar">
                   <button type="button" className={`ccase-mini is-primary${bilingual ? " is-on" : ""}`} onClick={() => setBilingual((value) => !value)}>双语排版</button>
-                  <button type="button" className="ccase-mini" onClick={() => setToast("旧版编辑器仅作入口展示")}>返回旧版编辑器</button>
-                  <button type="button" className={`ccase-mini${wide ? " is-on" : ""}`} onClick={() => setWide((value) => !value)}>切换全宽模式</button>
-                  <button type="button" className={`ccase-mini${phone ? " is-on" : ""}`} onClick={() => setPhone((value) => !value)}>手机视图</button>
+                  <button type="button" className="ccase-mini" onClick={() => setToast("旧版编辑器仅作入口展示")}>
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden>
+                      <rect x="1.5" y="2.2" width="13" height="11.6" rx="1.2" />
+                      <path d="M5.5 6v4l3.5-2-3.5-2z" fill="currentColor" stroke="none" />
+                    </svg>
+                    返回旧版编辑器
+                  </button>
+                  <button type="button" className={`ccase-mini${wide ? " is-on" : ""}`} onClick={() => setWide((value) => !value)}>
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden>
+                      <path d="M3 5.5h10M10.5 3.5L13 5.5l-2.5 2M13 10.5H3M5.5 8.5L3 10.5l2.5 2" />
+                    </svg>
+                    切换全览模式
+                  </button>
+                  <button type="button" className={`ccase-mini${phone ? " is-on" : ""}`} onClick={() => setPhone((value) => !value)}>
+                    <svg width="12" height="13" viewBox="0 0 14 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden>
+                      <rect x="2.5" y="1.5" width="9" height="13" rx="1.4" />
+                      <circle cx="7" cy="12.2" r="0.7" fill="currentColor" stroke="none" />
+                    </svg>
+                    手机视图
+                  </button>
+                  <button type="button" className="ccase-mini is-primary" onClick={() => setToast("工商信息下一步再接")}>获取工商信息</button>
+                  <div className="ccase-intro-ai">
+                    <button
+                      type="button"
+                      className="ccase-ai-entry ccase-ai-entry-compact"
+                      title="基于现有正文与知识画像，同步优化案例名称、描述与案例介绍"
+                      onClick={() => {
+                        setAiEngine("local");
+                        setAiOpen(true);
+                      }}
+                    >
+                      <AiSpark />
+                      客户案例一键优化
+                    </button>
+                    <button
+                      type="button"
+                      className="ccase-ai-entry ccase-ai-entry-compact"
+                      title="基于现有正文与知识画像，同步优化案例名称、描述与案例介绍"
+                      onClick={() => {
+                        setAiEngine("real");
+                        setAiOpen(true);
+                      }}
+                    >
+                      <AiSpark />
+                      客户案例一键优化（真实Agent）
+                    </button>
+                  </div>
                 </div>
-                <button type="button" className="ccase-mini is-primary" onClick={() => setToast("工商信息下一步再接")}>获取工商信息</button>
-              </div>
               <div className={`ccase-editor-box${phone ? " is-phone" : ""}`}>
                 <div className="ccase-ck">
                   <IconButton title="撤销" onClick={() => run("undo")}><path d="M8 8H4v4M4.5 12A8 8 0 1 0 6 6" /></IconButton>
@@ -496,15 +600,16 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
                   )}
                 </div>
               </div>
+              </div>
             </div>
           </div>
-          <footer className="ccase-form-foot">
-            <button type="button" className="ccase-cancel" onClick={onBack}>取消</button>
-            <button type="button" className="ccase-cancel" onClick={() => setPreview(true)}>预览</button>
-            <button type="button" className="ccase-save" onClick={save}>保存</button>
-          </footer>
         </section>
       </div>
+      <footer className="ccase-form-foot">
+        <button type="button" className="ccase-cancel" onClick={onBack}>取消</button>
+        <button type="button" className="ccase-preview-btn" onClick={() => setPreview(true)}>预览</button>
+        <button type="button" className="ccase-save" onClick={save}>保存</button>
+      </footer>
       {preview && (
         <div className="ccase-mask" onClick={() => setPreview(false)}>
           <div className="ccase-dialog" onClick={(event) => event.stopPropagation()}>

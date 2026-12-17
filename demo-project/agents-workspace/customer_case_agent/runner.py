@@ -114,15 +114,19 @@ def build_turn(payload: dict[str, Any]) -> TurnContext:
     else:
         for image in _upload_images(form.get("images")):
             images[image["id"]] = image
-        l1_parts.extend(
-            [
-                f"客户行业：{form.get('industry') or ''}",
-                f"展示称谓：{display or '按行业自动脱敏'}",
-                f"需求与交付：{form.get('challenge') or ''}",
-                f"原始资料：{form.get('rawMaterial') or ''}",
-                f"成果与原话：{form.get('outcomes') or ''}",
-            ]
-        )
+        industry_val = str(form.get("industry") or "").strip()
+        challenge_val = str(form.get("challenge") or "").strip()
+        raw_val = str(form.get("rawMaterial") or "").strip()
+        outcomes_val = str(form.get("outcomes") or "").strip()
+        if industry_val:
+            l1_parts.append(f"客户行业：{industry_val}")
+        l1_parts.append(f"展示称谓：{display or '按行业自动脱敏'}")
+        if challenge_val:
+            l1_parts.append(f"需求与交付：{challenge_val}")
+        if raw_val:
+            l1_parts.append(f"原始资料：{raw_val}")
+        if outcomes_val:
+            l1_parts.append(f"成果与原话：{outcomes_val}")
     trace_id = str(payload.get("traceId") or "").strip() or f"case_{uuid.uuid4().hex[:12]}"
     if mode == "refine":
         current = payload.get("currentDraft") if isinstance(payload.get("currentDraft"), dict) else {}
@@ -182,7 +186,8 @@ def _prompt(payload: dict[str, Any], turn: TurnContext) -> str:
         "【L2 已确认网站档案】",
         turn.archive_text,
         "",
-        "【L3 产品目录】只允许使用这些 id",
+        "【L3 产品目录】只允许使用这些 id"
+        + ("（用户未手动勾选产品，请从以下目录自动匹配 1–3 个确实相关的产品；对不上则返回 []）" if not turn.product_ids else ""),
         turn.product_text,
         "",
         "【已有案例名称】",
@@ -240,7 +245,11 @@ def _prompt(payload: dict[str, Any], turn: TurnContext) -> str:
     if custom_title:
         lines.append(f"customTitle={custom_title}")
         lines.append("customTitle 非空时，title 必须原样使用它。")
-    lines.append("请按系统提示先读取对应 Skill，再调用 compile_and_validate_case。必须输出案例名称 title、摘要 summary 和段落正文。不要写 SEO，不要输出指标卡。")
+    lines.append(
+        "请按系统提示先读取对应 Skill，再调用 compile_and_validate_case。"
+        "必须输出案例名称 title、摘要 summary、段落正文，并顺带返回 2 到 4 条短微调建议 suggestedRefines。"
+        "不要写 SEO，不要输出指标卡。"
+    )
     return "\n".join(lines)
 
 
@@ -427,3 +436,117 @@ async def run_case(payload: dict[str, Any]) -> dict[str, Any]:
                 result=outcome,
             )
         reset_turn(token)
+
+
+_ANALYZE_PROMPT = """你是 B2B 客户案例资料预处理器。只输出合法 JSON 对象，不输出解释或 Markdown 代码块。
+
+任务规则：
+1. 先判断【原始资料】里包含几个相互独立的客户案例/项目（同一项目的不同阶段算 1 个；不同客户或不同落地项目算多个）。
+2. 当 detectMulti=true 且识别出 2 个及以上独立项目时：
+   - 返回 isMultiCase=true，并在 cases 数组列出每个项目（最多 10 条，按事实完整度从高到低排，含实测数字或客户评价的排最前）：
+     {"id":"case_1","title":"10~24字项目简称","brief":"30~60字核心摘要（谁+做了什么+关键结果）","hasMetrics":true/false,"rawSlice":"从原始资料中忠实切出的仅属于该项目的完整片段，绝不混入其他项目，绝不编造新数字"}
+   - 此时 fields 返回 null。
+3. 当只有 1 个项目（或 detectMulti=false）时：
+   - 返回 isMultiCase=false，cases 为 []。
+   - 若 extractFields=true，则从原始资料中严格抽取 fields，没写到的字段必须留空字符串或空数组，禁止猜测：
+     {
+       "industry": "客户所属行业，如 货运通道治超 / 零售连锁",
+       "anonymityMode": "anonymous 或 public 或 空字符串（仅当资料明确写了某脱敏称谓或明确客户全称时填）",
+       "customerDisplayName": "资料中出现的客户称谓或全称，未提及留空",
+       "challenge": "客户痛点、工况需求与我方交付动作的客观汇总（不含量化指标和原话）",
+       "outcomes": "资料里逐字出现的量化指标与客户原话，没有留空",
+       "productIds": ["仅从给定产品目录 id 中挑 1~3 个确实相关的，对不上返 []"],
+       "categories": ["仅从给定分类列表中挑 1 个最匹配的，对不上返 []"],
+       "language": "zh 或 en"
+     }
+"""
+
+
+async def analyze_material(payload: dict[str, Any]) -> dict[str, Any]:
+    """轻量单次模型调用：完成多案例识别拆条（方案1）与详细模式结构化字段提取。"""
+    import json
+    from openai import OpenAI
+    from json_repair import repair_json
+
+    from .config import api_key, base_url, bypass_proxy
+
+    raw_text = str(payload.get("rawText") or "").strip()
+    if len(raw_text) < 8:
+        return {"ok": True, "isMultiCase": False, "cases": [], "fields": None}
+
+    detect_multi = bool(payload.get("detectMulti", True))
+    extract_fields = bool(payload.get("extractFields", False))
+    categories = payload.get("categories") if isinstance(payload.get("categories"), list) else []
+    products_text = product_lines(None)
+
+    user_content = "\n".join(
+        [
+            f"detectMulti={'true' if detect_multi else 'false'}",
+            f"extractFields={'true' if extract_fields else 'false'}",
+            f"可选分类：{', '.join(str(c) for c in categories) or '智慧交运, 智慧路网, 智慧通网, Omni-T全域交通'}",
+            "【可选产品目录】",
+            products_text,
+            "",
+            "【原始资料】",
+            raw_text[:8000],
+        ]
+    )
+
+    def _call() -> dict[str, Any]:
+        url = base_url()
+        bypass_proxy(url)
+        client = OpenAI(api_key=api_key(), base_url=url, timeout=35)
+        resp = client.chat.completions.create(
+            model=active_model(),
+            messages=[
+                {"role": "system", "content": _ANALYZE_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
+            temperature=0.1,
+            max_tokens=2048,
+            extra_body={"enable_thinking": False},
+        )
+        content = (resp.choices[0].message.content or "").strip()
+        if content.startswith("```"):
+            content = content.strip("`")
+            if content.lower().startswith("json"):
+                content = content[4:]
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError:
+            parsed = json.loads(repair_json(content))
+        if not isinstance(parsed, dict):
+            raise ValueError("预处理模型返回非 JSON 对象")
+        raw_cases = parsed.get("cases") if isinstance(parsed.get("cases"), list) else []
+        cleaned_cases = []
+        for idx, item in enumerate(raw_cases[:10], start=1):
+            if not isinstance(item, dict):
+                continue
+            raw_slice = str(item.get("rawSlice") or "").strip()
+            title = str(item.get("title") or "").strip()
+            brief = str(item.get("brief") or "").strip()
+            if not raw_slice and not brief:
+                continue
+            cleaned_cases.append(
+                {
+                    "id": str(item.get("id") or f"case_{idx}"),
+                    "title": title or f"案例 {idx}",
+                    "brief": brief or raw_slice[:60],
+                    "hasMetrics": bool(item.get("hasMetrics")),
+                    "rawSlice": raw_slice or brief,
+                }
+            )
+        is_multi = detect_multi and len(cleaned_cases) >= 2
+        fields = parsed.get("fields") if (not is_multi and isinstance(parsed.get("fields"), dict)) else None
+        return {
+            "ok": True,
+            "model": active_model(),
+            "isMultiCase": is_multi,
+            "cases": cleaned_cases if is_multi else [],
+            "fields": fields,
+        }
+
+    try:
+        return await asyncio.to_thread(_call)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

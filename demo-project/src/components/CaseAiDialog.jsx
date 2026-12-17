@@ -7,6 +7,8 @@ import {
   CASE_PRODUCTS,
   CASE_SITE_ARCHIVE,
   buildCaseRequest,
+  buildSuggestedRefines,
+  detectMultiCases,
   diagnoseExistingCase,
   extractCaseFields,
   extractExistingImages,
@@ -20,7 +22,12 @@ import {
   getCases,
   trackCaseAiEvent,
 } from "../customerCaseStore";
-import { fetchCaseActivity, fetchCaseAgentHealth, runCustomerCaseAgent } from "../caseAgentClient";
+import {
+  analyzeCaseMaterial,
+  fetchCaseActivity,
+  fetchCaseAgentHealth,
+  runCustomerCaseAgent,
+} from "../caseAgentClient";
 
 function createEmptyForm() {
   return {
@@ -31,8 +38,8 @@ function createEmptyForm() {
     challenge: "",
     outcomes: "",
     productIds: [],
-    autoMatch: false,
-    categories: ["智慧交运"],
+    autoMatch: true,
+    categories: [],
     language: "zh",
     customTitle: "",
     productForm: "auto",
@@ -42,25 +49,6 @@ function createEmptyForm() {
     images: [],
   };
 }
-
-const QUICK_REFINES = [
-  {
-    label: "痛点写具体",
-    instruction: "只改痛点：写成原来的做法、卡在哪里、现场约束。不要写「效率低」「高度重视」。其他章节不动。",
-  },
-  {
-    label: "结果写成一句",
-    instruction: "只改成果相关的句子：材料里已有的数字写成谁、在什么范围、原来的数字这种完整句。没有的数字不要编。其他章节不动。",
-  },
-  {
-    label: "去掉空话",
-    instruction: "删掉「显著提升、行业领先、品质卓越」这类不能被引用的空话，改成材料里已有的动作和工况。不要新增数字。",
-  },
-  {
-    label: "补采购两问",
-    instruction: "只在文末补 2 组采购方选型时会问的问题，答案只用已经写明的事实。正文其他部分不动。",
-  },
-];
 
 const FIXED_PROGRESS = ["已收到材料", "正在组织正文", "正在核对事实", "正在整理成预览"];
 
@@ -78,6 +66,9 @@ function localRefineLines(instruction) {
   if (parts.length > 1) focus = "按这几条逐项改，其他不动";
   else if (/痛点写具体|原来的做法|现场约束/.test(text)) focus = "只改痛点，写成原来的做法和卡点";
   else if (/结果写成一句|完整句|已有的数字/.test(text)) focus = "只把已有成果写成完整句子";
+  else if (/突出选型理由|为什么选/.test(text)) focus = "只强化方案选型理由，其他不动";
+  else if (/精简篇幅|精简字数|缩短/.test(text)) focus = "精简重复表述，保留关键事实和数字";
+  else if (/改短标题|标题更精炼|优化标题/.test(text)) focus = "只改短案例名称，正文不动";
   else if (/去掉空话|不能被引用的空话|显著提升/.test(text)) focus = "删掉不能被引用的空话";
   else if (/补采购两问|采购方选型|采购方会问/.test(text)) focus = "只补采购方会问的问题";
   return [brief ? `按你的要求改：${brief}` : "已收到微调要求", focus, "改完了，可以看预览"];
@@ -96,10 +87,11 @@ export default function CaseAiDialog({
   const optimize = mode === "optimize";
   const realAgent = engine === "real";
 
-  // 'idle'（单栏聚焦填单） -> 'generating'（居中简洁进度） -> 'ready'（全宽预览确认）
+  // 'idle'（填单） -> 'picking'（多案例单选确认） -> 'generating'（生成进度） -> 'ready'（预览确认）
   const [phase, setPhase] = useState("idle");
 
-  // 录入表单（新建态）
+  // 录入表单（新建态双 Tab：'detail' 详细模式（默认） | 'simple' 极简模式）
+  const [formTab, setFormTab] = useState("detail");
   const [form, setForm] = useState(createEmptyForm);
   const [rawOpen, setRawOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -110,6 +102,14 @@ export default function CaseAiDialog({
   );
 
   const [extra, setExtra] = useState("");
+
+  // 多案例识别与拆条状态（方案1）
+  const [analyzing, setAnalyzing] = useState(false);
+  const [detectedCases, setDetectedCases] = useState([]);
+  const [pickedCaseId, setPickedCaseId] = useState("");
+  const [pickPurpose, setPickPurpose] = useState("generate"); // 'generate' | 'extract'
+  const [uploadedFileFlag, setUploadedFileFlag] = useState(false);
+  const pickedRawRef = useRef("");
 
   // 运行与校验状态
   const [runStep, setRunStep] = useState(0);
@@ -128,7 +128,6 @@ export default function CaseAiDialog({
   const [refineBusy, setRefineBusy] = useState(false);
   const [refineNotice, setRefineNotice] = useState("");
   const [activityLines, setActivityLines] = useState([]);
-  const [committed, setCommitted] = useState(null);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [modelNote, setModelNote] = useState("");
 
@@ -156,6 +155,19 @@ export default function CaseAiDialog({
     () => (optimize ? diagnosis?.predictedTier : predictCreateTier(form)),
     [optimize, diagnosis, form],
   );
+  const refineChips = useMemo(() => {
+    const fromModel = Array.isArray(draft?.suggestedRefines)
+      ? draft.suggestedRefines.map((item) => String(item || "").trim()).filter(Boolean)
+      : [];
+    if (fromModel.length) return fromModel.slice(0, 4);
+    if (!draft) return [];
+    return buildSuggestedRefines({
+      optimize,
+      tier: draft.tier,
+      title: draft.title,
+      bodyHtml: draft.body,
+    });
+  }, [optimize, draft]);
 
   function clearTimers() {
     timersRef.current.forEach((id) => window.clearTimeout(id));
@@ -222,6 +234,7 @@ export default function CaseAiDialog({
     if (!open) return undefined;
     clearTimers();
     setPhase("idle");
+    setFormTab("detail");
     setForm(createEmptyForm());
     setRawOpen(false);
     setMoreOpen(false);
@@ -229,6 +242,12 @@ export default function CaseAiDialog({
     setProductOpen(false);
     setEnabledL2(CASE_SITE_ARCHIVE.fields.map((f) => f.key));
     setExtra("");
+    setAnalyzing(false);
+    setDetectedCases([]);
+    setPickedCaseId("");
+    setPickPurpose("generate");
+    setUploadedFileFlag(false);
+    pickedRawRef.current = "";
     setRunStep(0);
     setElapsedSec(0);
     setError("");
@@ -243,7 +262,6 @@ export default function CaseAiDialog({
     setRefineBusy(false);
     setRefineNotice("");
     setActivityLines([]);
-    setCommitted(null);
     setCloseConfirmOpen(false);
     syncedTokenRef.current = "";
 
@@ -317,13 +335,51 @@ export default function CaseAiDialog({
 
   function applyDemoPreset(preset) {
     const presetForm = preset.form || preset.data || {};
-    const next = {
+    pickedRawRef.current = "";
+    setUploadedFileFlag(false);
+    if (preset.id === "preset-multi") {
+      if (formTab === "detail") {
+        setForm({
+          ...createEmptyForm(),
+          ...presetForm,
+          industry: "智慧交通",
+          rawMaterial: "",
+          challenge: presetForm.rawMaterial || "",
+          images: [],
+        });
+        setRawOpen(false);
+      } else {
+        setForm({
+          ...createEmptyForm(),
+          ...presetForm,
+          images: [],
+        });
+      }
+      setUploadNotice("已填入 3 篇案例");
+      setError("");
+      return;
+    }
+    if (preset.id === "preset-b") {
+      setForm({
+        ...createEmptyForm(),
+        ...presetForm,
+        rawMaterial: presetForm.rawMaterial || presetForm.challenge || "",
+        images: [],
+      });
+      setFormTab("simple");
+      setRawOpen(false);
+      setUploadNotice("");
+      setError("");
+      return;
+    }
+    setForm({
       ...createEmptyForm(),
       ...presetForm,
       images: [],
-    };
-    setForm(next);
+    });
+    setFormTab("detail");
     setRawOpen(Boolean(presetForm.rawMaterial));
+    setUploadNotice("");
     setError("");
   }
 
@@ -331,6 +387,8 @@ export default function CaseAiDialog({
     if (!file) return;
     const isTextLike = /\.(txt|md|csv)$/i.test(file.name);
     const writeMaterial = (text, notice) => {
+      pickedRawRef.current = "";
+      setUploadedFileFlag(true);
       if (optimize) setExtra(text);
       else patchForm({ rawMaterial: text });
       setUploadNotice(notice);
@@ -340,10 +398,11 @@ export default function CaseAiDialog({
       reader.onload = () => writeMaterial(String(reader.result || "").trim(), `已导入「${file.name}」`);
       reader.readAsText(file, "utf-8");
     } else {
-      writeMaterial(
-        `从文档「${file.name}」解析：客户推进区域智慧交通数字化建设，完成外场设备接入、数据中心联调与运营人员培训，上线后按期通过验收。`,
-        `已解析「${file.name}」`,
-      );
+      const multiDemo = CASE_DEMO_PRESETS.find((item) => item.id === "preset-multi")?.form?.rawMaterial || "";
+      const sampleText = /汇总|合集|画册|多/.test(file.name) && multiDemo
+        ? multiDemo
+        : `从文档「${file.name}」解析：客户推进区域智慧交通数字化建设，完成外场设备接入、数据中心联调与运营人员培训，上线后按期通过验收。`;
+      writeMaterial(sampleText, `已解析「${file.name}」`);
     }
   }
 
@@ -375,18 +434,90 @@ export default function CaseAiDialog({
     });
   }
 
-  function validateCreate(input) {
-    if (!input.industry.trim()) return "请填写客户所属行业";
+  function validateCreate(input, tab = formTab) {
     if (input.anonymityMode === "public" && !input.customerDisplayName.trim()) {
       return "实名公开模式需填写已获授权的客户全称";
     }
+    if (tab === "simple") {
+      const rawText = `${input.rawMaterial} ${input.challenge}`.trim();
+      if (rawText.length < 15) return "请粘贴项目素材或上传资料（至少 15 字）";
+      return "";
+    }
+    if (!input.industry.trim()) return "请填写客户所属行业";
     const coreText = `${input.challenge} ${input.rawMaterial}`.trim();
     if (coreText.length < 15) return "请简述核心需求与交付内容（至少 15 字）";
-    if (!input.categories || input.categories.length === 0) return "请选择案例分类";
     return "";
   }
 
-  function onExtractFields() {
+  function applyExtractedFields(extracted, sliceText, chosenTitle = "") {
+    const patch = {};
+    if (sliceText) {
+      patch.rawMaterial = sliceText;
+      pickedRawRef.current = sliceText;
+    }
+    if (extracted?.industry) patch.industry = extracted.industry;
+    if (extracted?.anonymityMode) patch.anonymityMode = extracted.anonymityMode;
+    if (extracted?.customerDisplayName) patch.customerDisplayName = extracted.customerDisplayName;
+    if (extracted?.challenge) patch.challenge = extracted.challenge;
+    if (extracted?.outcomes) patch.outcomes = extracted.outcomes;
+    if (Array.isArray(extracted?.productIds) && extracted.productIds.length) {
+      patch.productIds = extracted.productIds.slice(0, 3);
+    }
+    if (Array.isArray(extracted?.categories) && extracted.categories.length) {
+      patch.categories = extracted.categories;
+    }
+    if (extracted?.language) patch.language = extracted.language;
+    const count = [
+      patch.industry,
+      patch.customerDisplayName,
+      patch.challenge,
+      patch.outcomes,
+      patch.productIds,
+      patch.categories,
+    ].filter((item) => (Array.isArray(item) ? item.length : item)).length;
+    setForm((prev) => ({ ...prev, ...patch }));
+    setFormTab("detail");
+    setRawOpen(true);
+    setPhase("idle");
+    setUploadNotice(
+      count
+        ? chosenTitle
+          ? `已提取「${chosenTitle}」的 ${count} 项字段`
+          : `已填入 ${count} 项`
+        : "原文里没识别出可填字段",
+    );
+  }
+
+  async function inspectMaterial(rawText, { extractFields = false } = {}) {
+    const text = String(rawText || "").trim();
+    const shouldCheckRemote =
+      realAgent && (extractFields || uploadedFileFlag || text.length >= 120);
+    if (shouldCheckRemote) {
+      try {
+        const res = await analyzeCaseMaterial({
+          rawText: text,
+          detectMulti: true,
+          extractFields,
+          categories: CASE_CATEGORIES,
+        });
+        if (res?.ok) return res;
+      } catch {
+        // 预处理接口异常时静默回退到本地规则，不阻塞主流程
+      }
+    }
+    const localMulti = detectMultiCases(text);
+    if (localMulti.isMultiCase) {
+      return { ok: true, isMultiCase: true, cases: localMulti.cases, fields: null };
+    }
+    return {
+      ok: true,
+      isMultiCase: false,
+      cases: [],
+      fields: extractFields ? extractCaseFields(text) : null,
+    };
+  }
+
+  async function onExtractFields() {
     const text = form.rawMaterial.trim();
     if (text.length < 8) {
       setError("请先粘贴或导入原始资料");
@@ -394,44 +525,125 @@ export default function CaseAiDialog({
     }
     setExtracting(true);
     setError("");
-    window.setTimeout(() => {
-      const extracted = extractCaseFields(text);
-      const patch = {};
-      if (extracted.industry) patch.industry = extracted.industry;
-      if (extracted.anonymityMode) patch.anonymityMode = extracted.anonymityMode;
-      if (extracted.customerDisplayName) patch.customerDisplayName = extracted.customerDisplayName;
-      if (extracted.challenge) patch.challenge = extracted.challenge;
-      if (extracted.outcomes) patch.outcomes = extracted.outcomes;
-      if (extracted.productIds.length) patch.productIds = extracted.productIds.slice(0, 3);
-      if (extracted.categories.length) patch.categories = extracted.categories;
-      if (extracted.language) patch.language = extracted.language;
-      const count = [
-        patch.industry,
-        patch.customerDisplayName,
-        patch.challenge,
-        patch.outcomes,
-        patch.productIds,
-        patch.categories,
-      ].filter((item) => (Array.isArray(item) ? item.length : item)).length;
-      setForm((prev) => ({ ...prev, ...patch }));
+    try {
+      if (!realAgent) {
+        await new Promise((resolve) => window.setTimeout(resolve, 320));
+      }
+      const res = await inspectMaterial(text, { extractFields: true });
+      if (res.isMultiCase && res.cases.length >= 2) {
+        setDetectedCases(res.cases);
+        setPickedCaseId(res.cases[0].id);
+        setPickPurpose("extract");
+        setPhase("picking");
+        return;
+      }
+      applyExtractedFields(res.fields || extractCaseFields(text), text);
+    } finally {
       setExtracting(false);
-      setUploadNotice(count ? `已填入 ${count} 项` : "原文里没识别出可填字段");
-    }, 420);
+    }
   }
 
-  function runGeneration(overrideForm) {
+  async function confirmPickedCase() {
+    const chosen = detectedCases.find((item) => item.id === pickedCaseId) || detectedCases[0];
+    if (!chosen) return;
+    const slice = String(chosen.rawSlice || chosen.brief || "").trim();
+    pickedRawRef.current = slice;
+    setUploadedFileFlag(false);
+
+    if (pickPurpose === "extract") {
+      setExtracting(true);
+      setError("");
+      try {
+        let fields = null;
+        if (realAgent) {
+          try {
+            const res = await analyzeCaseMaterial({
+              rawText: slice,
+              detectMulti: false,
+              extractFields: true,
+              categories: CASE_CATEGORIES,
+            });
+            if (res?.ok && res.fields) fields = res.fields;
+          } catch {
+            // 回退本地抽取
+          }
+        }
+        applyExtractedFields(fields || extractCaseFields(slice), slice, chosen.title);
+      } finally {
+        setExtracting(false);
+      }
+      return;
+    }
+
+    const nextForm =
+      formTab === "simple"
+        ? {
+            ...form,
+            rawMaterial: slice,
+            challenge: "",
+            outcomes: "",
+            industry: "",
+            autoMatch: true,
+          }
+        : {
+            ...form,
+            rawMaterial: "",
+            challenge: slice,
+            outcomes: "",
+          };
+    setForm(nextForm);
+    executeGeneration(nextForm);
+  }
+
+  async function runGeneration(overrideForm) {
     const activeForm = overrideForm || form;
     if (!optimize) {
-      const msg = validateCreate(activeForm);
+      const msg = validateCreate(activeForm, formTab);
       if (msg) {
         setError(msg);
         return;
       }
+      const inspectText =
+        formTab === "simple"
+          ? String(activeForm.rawMaterial || "").trim()
+          : [activeForm.rawMaterial, activeForm.challenge, activeForm.outcomes]
+              .map((part) => String(part || "").trim())
+              .filter(Boolean)
+              .join("\n");
+      const shouldDetect =
+        inspectText.length >= 40 &&
+        inspectText !== pickedRawRef.current &&
+        (uploadedFileFlag || inspectText.length >= 120 || !realAgent);
+      if (shouldDetect) {
+        setAnalyzing(true);
+        setError("");
+        try {
+          const res = await inspectMaterial(inspectText, { extractFields: false });
+          if (res.isMultiCase && res.cases.length >= 2) {
+            setDetectedCases(res.cases);
+            setPickedCaseId(res.cases[0].id);
+            setPickPurpose("generate");
+            setPhase("picking");
+            return;
+          }
+        } finally {
+          setAnalyzing(false);
+        }
+      }
     }
+    const preparedForm =
+      !optimize && formTab === "simple"
+        ? {
+            ...activeForm,
+            autoMatch: true,
+          }
+        : activeForm;
+    executeGeneration(preparedForm);
+  }
 
+  function executeGeneration(activeForm) {
     setError("");
     setRefineNotice("");
-    setCommitted(null);
     clearTimers();
     setPhase("generating");
     setRunStep(0);
@@ -493,6 +705,7 @@ export default function CaseAiDialog({
             keywords: optimize ? source?.keywords || "" : "",
             seoDesc: optimize ? source?.seoDesc || "" : "",
             tags: optimize ? [...(source?.tags || [])] : [],
+            suggestedRefines: Array.isArray(data.suggestedRefines) ? data.suggestedRefines : [],
             quality: {
               retainedImageCount: data.retainedImageCount || 0,
               removedComplianceCount: data.removedComplianceCount || 0,
@@ -511,6 +724,7 @@ export default function CaseAiDialog({
             keywords: result.keywords,
             seoDesc: result.seoDesc,
             tags: [...result.tags],
+            suggestedRefines: [...result.suggestedRefines],
             note: optimize ? "真实 Agent 优化版" : "真实 Agent 生成版",
           };
           const initVersions = optimize
@@ -540,10 +754,7 @@ export default function CaseAiDialog({
           setViewMode("result");
           setPhase("ready");
           setModelNote(data.modelNote || modelNote);
-          const hint = data.missingHints?.[0]?.tip;
-          setRefineNotice(
-            [data.modelNote, ...(data.changeSummary || []), hint].filter(Boolean).join(" · "),
-          );
+          setRefineNotice((data.changeSummary || []).filter(Boolean).join(" · "));
           trackCaseAiEvent("case_ai_generate_success", {
             trace_id: result.traceId,
             mode,
@@ -620,6 +831,7 @@ export default function CaseAiDialog({
           keywords: result.keywords,
           seoDesc: result.seoDesc,
           tags: [...(result.tags || [])],
+          suggestedRefines: [...(result.suggestedRefines || [])],
           note: optimize ? "一键优化版" : "首次生成版",
         };
 
@@ -682,6 +894,7 @@ export default function CaseAiDialog({
       keywords: version.keywords,
       seoDesc: version.seoDesc,
       tags: [...(version.tags || [])],
+      suggestedRefines: [...(version.suggestedRefines || prev.suggestedRefines || [])],
     }));
     setActiveVersionId(version.id);
     setRefineNotice(`已切换至 ${version.label}`);
@@ -748,6 +961,9 @@ export default function CaseAiDialog({
             keywords: baseDraft.keywords,
             seoDesc: baseDraft.seoDesc,
             tags: baseDraft.tags,
+            suggestedRefines: Array.isArray(data.suggestedRefines) && data.suggestedRefines.length
+              ? data.suggestedRefines
+              : baseDraft.suggestedRefines || [],
           };
           const aiCount = versions.filter((v) => v.id !== "v0").length;
           const nextLabel = `V1.${aiCount}`;
@@ -766,6 +982,7 @@ export default function CaseAiDialog({
               keywords: refined.keywords,
               seoDesc: refined.seoDesc,
               tags: [...(refined.tags || [])],
+              suggestedRefines: [...(refined.suggestedRefines || [])],
               note: data.changeSummary?.[0] || text,
             },
           ]);
@@ -773,7 +990,7 @@ export default function CaseAiDialog({
           setRefineInput("");
           setModelNote(data.modelNote || modelNote);
           setRefineNotice(
-            `${nextLabel} · ${[data.modelNote, ...(data.changeSummary || [])].filter(Boolean).join(" · ")}`,
+            `${nextLabel}${data.changeSummary?.length ? ` · ${data.changeSummary.join(" · ")}` : ""}`,
           );
           trackCaseAiEvent("case_ai_quick_refine", {
             trace_id: refined.traceId,
@@ -804,6 +1021,7 @@ export default function CaseAiDialog({
 
     timersRef.current.push(window.setTimeout(() => {
       const refined = refineCaseDraft(baseDraft, text, {
+        optimize,
         language: form.language,
         lastInput: lastGenContextRef.current?.lastInput,
         lastOptions: lastGenContextRef.current?.lastOptions,
@@ -821,6 +1039,7 @@ export default function CaseAiDialog({
         keywords: refined.keywords,
         seoDesc: refined.seoDesc,
         tags: [...(refined.tags || [])],
+        suggestedRefines: [...(refined.suggestedRefines || [])],
         note: refined.refineNote,
       };
       syncedTokenRef.current = "";
@@ -850,7 +1069,7 @@ export default function CaseAiDialog({
       name: cleanTitle,
       summary: draft.summary.trim(),
       body: latestBody,
-      categories: draft.categories?.length ? draft.categories : ["智慧交运"],
+      categories: draft.categories?.length ? draft.categories : [],
       seoTitle: draft.seoTitle || "",
       keywords: draft.keywords || "",
       seoDesc: draft.seoDesc || "",
@@ -876,19 +1095,6 @@ export default function CaseAiDialog({
     });
     if (saved === null) return;
     onClose?.();
-  }
-
-  function handleContinueNext() {
-    setPhase("idle");
-    setForm(createEmptyForm());
-    setRawOpen(false);
-    setMoreOpen(false);
-    setProductQuery("");
-    setProductOpen(false);
-    setDraft(null);
-    setVersions([]);
-    setCommitted(null);
-    setRefineNotice("");
   }
 
   function hasUnsavedInput() {
@@ -923,7 +1129,8 @@ export default function CaseAiDialog({
       setCloseConfirmOpen(false);
       return;
     }
-    const unsaved = !committed && (phase === "ready" || phase === "generating" || hasUnsavedInput());
+    const unsaved =
+      phase === "ready" || phase === "generating" || phase === "picking" || hasUnsavedInput();
     if (unsaved) {
       setCloseConfirmOpen(true);
       return;
@@ -968,12 +1175,17 @@ export default function CaseAiDialog({
               <button
                 type="button"
                 className="ccw-back-btn"
-                onClick={() => {
-                  setCommitted(null);
-                  setPhase("idle");
-                }}
+                onClick={() => setPhase("idle")}
               >
                 返回修改素材并重新生成
+              </button>
+            ) : phase === "picking" ? (
+              <button
+                type="button"
+                className="ccw-back-btn"
+                onClick={() => setPhase("idle")}
+              >
+                返回修改资料
               </button>
             ) : (
               <AiSpark />
@@ -983,14 +1195,16 @@ export default function CaseAiDialog({
                 ? optimize
                   ? "优化预览"
                   : "案例预览"
-                : optimize
-                  ? `客户案例一键优化${realAgent ? "（真实Agent）" : ""}`
-                  : `AI 生成客户案例${realAgent ? "（真实Agent）" : ""}`}
+                : phase === "picking"
+                  ? "选择要生成的案例"
+                  : optimize
+                    ? `客户案例一键优化${realAgent ? "（真实Agent）" : ""}`
+                    : `AI 生成客户案例${realAgent ? "（真实Agent）" : ""}`}
             </h2>
             {phase === "idle" && entrySource === "ai_ready" && (
               <span className="ccw-badge">AI Ready 补案</span>
             )}
-            {realAgent && modelNote && (
+            {realAgent && phase === "idle" && modelNote && (
               <span className="ccw-badge">{modelNote}</span>
             )}
             {phase === "ready" && draft && (
@@ -1025,7 +1239,7 @@ export default function CaseAiDialog({
                     title={preset.label}
                     onClick={() => applyDemoPreset(preset)}
                   >
-                    {idx === 0 ? "完整示例" : "极简示例"}
+                    {idx === 0 ? "完整示例" : idx === 1 ? "极简示例" : "多案例示例"}
                   </button>
                 ))}
               </div>
@@ -1086,6 +1300,28 @@ export default function CaseAiDialog({
         {/* ================= STAGE 1：单栏聚焦填单 / 优化配置 ================= */}
         {phase === "idle" && (
           <>
+            {!optimize && (
+              <div className="ccw-form-tabs" role="tablist" aria-label="填写模式">
+                {[
+                  { id: "detail", label: "详细模式" },
+                  { id: "simple", label: "极简模式" },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={formTab === tab.id}
+                    className={`ccw-form-tab${formTab === tab.id ? " is-on" : ""}`}
+                    onClick={() => {
+                      setFormTab(tab.id);
+                      setError("");
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="ccw-form-body">
               {optimize ? (
                 <div className="ccw-form-stack">
@@ -1156,6 +1392,167 @@ export default function CaseAiDialog({
                 </div>
               ) : (
                 <div className="ccw-form-stack">
+                  {formTab === "simple" ? (
+                    <>
+                      <div className="ccw-field">
+                        <div className="ccw-label-row">
+                          <label className="ccw-label" htmlFor="ccw-simple-raw">
+                            <span className="ccw-req">*</span>项目素材
+                          </label>
+                          {uploadNotice && <span className="ccw-ok-mini">{uploadNotice}</span>}
+                        </div>
+                        <div className="ccw-raw-box">
+                          <textarea
+                            id="ccw-simple-raw"
+                            className="ccw-textarea"
+                            rows={5}
+                            value={form.rawMaterial}
+                            placeholder="粘贴微信聊天记录、项目简介或上传文档"
+                            onChange={(e) => {
+                              pickedRawRef.current = "";
+                              patchForm({ rawMaterial: e.target.value });
+                            }}
+                          />
+                          <div className="ccw-raw-foot">
+                            <button
+                              type="button"
+                              className="ccw-link-btn"
+                              onClick={() => materialFileRef.current?.click()}
+                            >
+                              上传 Word / PDF / TXT
+                            </button>
+                            <input
+                              ref={materialFileRef}
+                              type="file"
+                              accept=".txt,.md,.csv,.doc,.docx,.pdf"
+                              hidden
+                              onChange={(e) => {
+                                onMaterialFile(e.target.files?.[0]);
+                                e.target.value = "";
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="ccw-field">
+                        <div className="ccw-label-row">
+                          <label className="ccw-label" htmlFor="ccw-simple-client">
+                            {form.anonymityMode === "public" && <span className="ccw-req">*</span>}
+                            客户展示方式
+                          </label>
+                          <div className="ccw-mode-switch" role="radiogroup" aria-label="客户展示方式">
+                            {[
+                              { value: "anonymous", label: "匿名脱敏" },
+                              { value: "public", label: "实名公开" },
+                            ].map((opt) => (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={form.anonymityMode === opt.value}
+                                className={form.anonymityMode === opt.value ? "is-on" : ""}
+                                onClick={() => patchForm({ anonymityMode: opt.value })}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        {form.anonymityMode === "public" && (
+                          <input
+                            id="ccw-simple-client"
+                            className={`ccw-input${error.includes("客户全称") ? " is-invalid" : ""}`}
+                            value={form.customerDisplayName}
+                            aria-label="客户全称"
+                            aria-required="true"
+                            placeholder="客户全称或项目名称"
+                            onChange={(e) => patchForm({ customerDisplayName: e.target.value })}
+                          />
+                        )}
+                      </div>
+
+                      <div className="ccw-field">
+                        <label className="ccw-label" htmlFor="ccw-simple-cat">
+                          案例分类
+                        </label>
+                        <select
+                          id="ccw-simple-cat"
+                          className="ccw-select"
+                          value={form.categories[0] || ""}
+                          onChange={(e) =>
+                            patchForm({ categories: e.target.value ? [e.target.value] : [] })
+                          }
+                        >
+                          <option value="">请选择分类</option>
+                          {CASE_CATEGORIES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="ccw-field">
+                        <div className="ccw-label-row">
+                          <span className="ccw-label">项目实拍图</span>
+                          <button
+                            type="button"
+                            className="ccw-link-btn"
+                            disabled={form.images.length >= 4}
+                            onClick={() => imageFileRef.current?.click()}
+                          >
+                            + 上传图片（{form.images.length}/4）
+                          </button>
+                          <input
+                            ref={imageFileRef}
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            hidden
+                            onChange={(e) => {
+                              onUploadImages(e.target.files);
+                              e.target.value = "";
+                            }}
+                          />
+                        </div>
+                        {form.images.length > 0 && (
+                          <div className="ccw-img-grid">
+                            {form.images.map((img) => (
+                              <div key={img.id} className="ccw-img-card">
+                                <img src={img.url} alt={img.caption || "现场实拍"} />
+                                <input
+                                  className="ccw-img-cap"
+                                  value={img.caption}
+                                  placeholder="图注"
+                                  onChange={(e) =>
+                                    patchForm({
+                                      images: form.images.map((x) =>
+                                        x.id === img.id ? { ...x, caption: e.target.value } : x,
+                                      ),
+                                    })
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  className="ccw-img-del"
+                                  aria-label="删除图片"
+                                  onClick={() =>
+                                    patchForm({
+                                      images: form.images.filter((x) => x.id !== img.id),
+                                    })
+                                  }
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
                   <div className="ccw-field">
                     <div className="ccw-label-row">
                       <span className="ccw-label">原始资料</span>
@@ -1181,7 +1578,10 @@ export default function CaseAiDialog({
                           rows={3}
                           value={form.rawMaterial}
                           placeholder="粘贴微信聊天、合同摘要或项目说明"
-                          onChange={(e) => patchForm({ rawMaterial: e.target.value })}
+                          onChange={(e) => {
+                            pickedRawRef.current = "";
+                            patchForm({ rawMaterial: e.target.value });
+                          }}
                         />
                         <div className="ccw-raw-foot">
                           <button
@@ -1197,7 +1597,7 @@ export default function CaseAiDialog({
                             disabled={extracting || !form.rawMaterial.trim()}
                             onClick={onExtractFields}
                           >
-                            {extracting ? "提取中" : "AI 提取并填入下方"}
+                            {extracting ? "提取中…" : "AI 提取并填入下方"}
                           </button>
                           <input
                             ref={materialFileRef}
@@ -1291,7 +1691,10 @@ export default function CaseAiDialog({
                       rows={3}
                       value={form.challenge}
                       placeholder="客户面临什么难题，我们交付了哪些产品/方案与关键节点"
-                      onChange={(e) => patchForm({ challenge: e.target.value })}
+                      onChange={(e) => {
+                        pickedRawRef.current = "";
+                        patchForm({ challenge: e.target.value });
+                      }}
                     />
                   </div>
 
@@ -1309,7 +1712,10 @@ export default function CaseAiDialog({
                       rows={2}
                       value={form.outcomes}
                       placeholder="如：接入 12 处站点、90 天验收；“夜班核验省力很多”（无数据请留空）"
-                      onChange={(e) => patchForm({ outcomes: e.target.value })}
+                      onChange={(e) => {
+                        pickedRawRef.current = "";
+                        patchForm({ outcomes: e.target.value });
+                      }}
                     />
                   </div>
 
@@ -1398,14 +1804,17 @@ export default function CaseAiDialog({
 
                   <div className="ccw-field">
                     <label className="ccw-label" htmlFor="ccw-cat">
-                      <span className="ccw-req">*</span>案例分类
+                      案例分类
                     </label>
                     <select
                       id="ccw-cat"
                       className="ccw-select"
-                      value={form.categories[0] || "智慧交运"}
-                      onChange={(e) => patchForm({ categories: [e.target.value] })}
+                      value={form.categories[0] || ""}
+                      onChange={(e) =>
+                        patchForm({ categories: e.target.value ? [e.target.value] : [] })
+                      }
                     >
+                      <option value="">请选择分类</option>
                       {CASE_CATEGORIES.map((c) => (
                         <option key={c} value={c}>
                           {c}
@@ -1471,6 +1880,8 @@ export default function CaseAiDialog({
                       </div>
                     )}
                   </div>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -1580,9 +1991,83 @@ export default function CaseAiDialog({
                 <button
                   type="button"
                   className="ccw-btn is-primary"
+                  disabled={analyzing || extracting}
                   onClick={() => runGeneration()}
                 >
-                  {optimize ? "开始一键优化" : "生成案例预览"}
+                  {analyzing
+                    ? "识别资料中…"
+                    : optimize
+                      ? "开始一键优化"
+                      : "生成案例预览"}
+                </button>
+              </div>
+            </footer>
+          </>
+        )}
+
+        {/* ================= STAGE 1.5：多案例识别单选（方案1） ================= */}
+        {phase === "picking" && (
+          <>
+            <div className="ccw-pick-body">
+              <div className="ccw-pick-intro">
+                <strong>
+                  检测到 {detectedCases.length} 个项目案例，请单选本次要
+                  {pickPurpose === "extract" ? "提取的" : "生成的"} 1 篇
+                </strong>
+              </div>
+              <div className="ccw-pick-list" role="radiogroup" aria-label="选择案例">
+                {detectedCases.map((item, idx) => {
+                  const selected = pickedCaseId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`ccw-pick-card${selected ? " is-on" : ""}`}
+                      onClick={() => setPickedCaseId(item.id)}
+                    >
+                      <span className="ccw-pick-radio" aria-hidden="true" />
+                      <div className="ccw-pick-content">
+                        <div className="ccw-pick-title-row">
+                          <span className="ccw-pick-title">{item.title}</span>
+                          {idx === 0 && <span className="ccw-pick-tag is-rec">推荐</span>}
+                          {item.hasMetrics && <span className="ccw-pick-tag">含实测数据</span>}
+                        </div>
+                        <p className="ccw-pick-brief">{item.brief}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {form.images.length > 0 && (
+                <div className="ccw-pick-img-note">
+                  已上传的 {form.images.length} 张实拍图将用于所选案例
+                </div>
+              )}
+            </div>
+            <footer className="ccw-form-foot">
+              <div className="ccw-foot-left" />
+              <div className="ccw-foot-actions">
+                <button
+                  type="button"
+                  className="ccw-btn"
+                  disabled={extracting}
+                  onClick={() => setPhase("idle")}
+                >
+                  返回修改资料
+                </button>
+                <button
+                  type="button"
+                  className="ccw-btn is-primary"
+                  disabled={extracting || !pickedCaseId}
+                  onClick={confirmPickedCase}
+                >
+                  {extracting
+                    ? "正在提取字段…"
+                    : pickPurpose === "extract"
+                      ? "提取并填入详细模式"
+                      : "生成选中案例"}
                 </button>
               </div>
             </footer>
@@ -1641,57 +2126,6 @@ export default function CaseAiDialog({
         {/* ================= STAGE 3：聚焦预览与确认落库 ================= */}
         {phase === "ready" && draft && (
           <>
-            {committed && (
-              <div className={`ccw-done-banner is-${committed.status}`}>
-                <div className="ccw-done-text">
-                  <strong>
-                    {committed.status === "published"
-                      ? "已发布上线"
-                      : committed.status === "applied"
-                        ? "已回填至当前编辑页"
-                        : "已保存为草稿"}
-                  </strong>
-                  <span>
-                    {committed.status === "published"
-                      ? "已同步计入 AI Ready「真实客户案例」"
-                      : committed.status === "applied"
-                        ? "核对后点击页面底部【保存】即可生效"
-                        : "草稿暂不对外展示，发布后计入 AI Ready"}
-                  </span>
-                </div>
-                <div className="ccw-done-actions">
-                  {!optimize && committed.savedId && onOpenCase && (
-                    <button
-                      type="button"
-                      className="ccw-btn is-sm"
-                      onClick={() => {
-                        onClose?.();
-                        onOpenCase(committed.savedId);
-                      }}
-                    >
-                      去编辑
-                    </button>
-                  )}
-                  {!optimize && (
-                    <button
-                      type="button"
-                      className="ccw-btn is-sm"
-                      onClick={handleContinueNext}
-                    >
-                      继续生成下一篇
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="ccw-btn is-sm is-primary"
-                    onClick={onClose}
-                  >
-                    完成
-                  </button>
-                </div>
-              </div>
-            )}
-
             <div className="ccw-ready-split">
               {/* 主画布：所见即所得预览 / 对照 */}
               <div className="ccw-paper-scroll">
@@ -1795,20 +2229,20 @@ export default function CaseAiDialog({
               )}
               <div className="ccw-refine-row">
                 <div className="ccw-refine-chips">
-                  {QUICK_REFINES.map((item) => {
+                  {refineChips.map((label) => {
                     const picked = refineInput
                       .split(/[；;]/)
                       .map((part) => part.trim())
-                      .includes(item.label);
+                      .includes(label);
                     return (
                       <button
-                        key={item.label}
+                        key={label}
                         type="button"
                         className={`ccw-chip-btn${picked ? " is-on" : ""}`}
                         disabled={refineBusy || isViewingV0}
-                        onClick={() => fillRefineInput(item.label)}
+                        onClick={() => fillRefineInput(label)}
                       >
-                        {item.label}
+                        {label}
                       </button>
                     );
                   })}

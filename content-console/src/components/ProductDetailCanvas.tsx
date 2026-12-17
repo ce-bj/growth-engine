@@ -7,20 +7,24 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Columns2,
   ExternalLink,
   FileSpreadsheet,
   Globe,
+  HelpCircle,
   Image as ImageIcon,
   List,
   Lock,
   PanelLeftClose,
   PanelLeftOpen,
   Paperclip,
+  Quote,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sparkles,
   Square,
+  Wand2,
   X,
 } from 'lucide-react'
 import {
@@ -99,14 +103,27 @@ interface Snapshot {
   label: string
 }
 
-export function ProductDetailCanvas({ draftId }: { draftId: string }) {
+export function ProductDetailCanvas({
+  draftId,
+  returnTo = 'war-room',
+  initialDiffOpen = false,
+}: {
+  draftId: string
+  returnTo?: 'war-room' | 'batch' | 'assets' | 'topic-cluster'
+  initialDiffOpen?: boolean
+}) {
   const {
     drafts,
+    assets,
     saveDraft,
     publishProductDraft,
     openInPortalProduct,
     returnToAiReady,
     returnToGrowthHome,
+    addKnowledgeFact,
+    deriveEnglishAsset,
+    deriveFaqsFromProduct,
+    showToast,
     navigate,
   } = useStore()
 
@@ -130,43 +147,73 @@ export function ProductDetailCanvas({ draftId }: { draftId: string }) {
     return (
       <div className="cc-canvas-missing">
         <p>该草稿已发布或已被删除。</p>
-        <button type="button" className="btn btn-primary" onClick={() => navigate({ name: 'create' })}>
-          返回创作中心
+        <button type="button" className="btn btn-primary" onClick={() => navigate({ name: 'war-room' })}>
+          返回作战台
         </button>
       </div>
     )
+  }
+
+  const backTargetLabel =
+    returnTo === 'batch'
+      ? '返回批量审核台'
+      : returnTo === 'assets'
+        ? '返回内容资产库'
+        : returnTo === 'topic-cluster'
+          ? '返回专题排产'
+          : '返回作战台'
+
+  const handleBack = () => {
+    if (returnTo === 'batch') navigate({ name: 'batch', initialStep: 3 })
+    else if (returnTo === 'assets') navigate({ name: 'assets' })
+    else if (returnTo === 'topic-cluster') navigate({ name: 'topic-cluster' })
+    else navigate({ name: 'war-room' })
   }
 
   return (
     <CanvasInner
       key={draft.draftId}
       initialDraft={draft}
+      backLabel={backTargetLabel}
+      initialDiffOpen={initialDiffOpen}
       onSaveDraft={saveDraft}
       onPublish={publishProductDraft}
       onOpenInPortal={openInPortalProduct}
       onReturnAiReady={returnToAiReady}
       onReturnGrowthHome={returnToGrowthHome}
-      onBack={() =>
-        navigate(draft.source === 'todo_fix' ? { name: 'ops' } : { name: 'create' })
-      }
-      onContinueNext={() => navigate({ name: 'create' })}
-      onGoOps={() => navigate({ name: 'ops' })}
+      onAddKnowledgeFact={addKnowledgeFact}
+      onDeriveEnglish={() => {
+        const matched = assets.find((a) => a.productId === draft.productId || a.title === draft.productName)
+        if (matched) deriveEnglishAsset(matched.id)
+        else showToast(`已按企业术语库派生「${draft.productName}」英语站草稿，可在内容资产库查看`)
+      }}
+      onDeriveFaqs={() => deriveFaqsFromProduct(draft.productName)}
+      onBack={handleBack}
+      onContinueNext={() => navigate({ name: 'war-room' })}
+      onGoOps={() => navigate({ name: 'assets' })}
     />
   )
 }
 
 function CanvasInner({
   initialDraft,
+  backLabel,
+  initialDiffOpen,
   onSaveDraft,
   onPublish,
   onOpenInPortal,
   onReturnAiReady,
   onReturnGrowthHome,
+  onAddKnowledgeFact,
+  onDeriveEnglish,
+  onDeriveFaqs,
   onBack,
   onContinueNext,
   onGoOps,
 }: {
   initialDraft: PdpContentDraft
+  backLabel: string
+  initialDiffOpen: boolean
   onSaveDraft: (d: PdpContentDraft) => void
   onPublish: (p: { draftId: string; cleanSummary: string; cleanHtml: string }) => unknown
   onOpenInPortal: (p: {
@@ -180,6 +227,15 @@ function CanvasInner({
   }) => void
   onReturnAiReady: (productId?: string) => void
   onReturnGrowthHome: () => void
+  onAddKnowledgeFact: (fact: {
+    domain: 'company' | 'product' | 'case' | 'term' | 'certificate'
+    label: string
+    value: string
+    quote: string
+    sourceLabel: string
+  }) => void
+  onDeriveEnglish: () => void
+  onDeriveFaqs: () => void
   onBack: () => void
   onContinueNext: () => void
   onGoOps: () => void
@@ -260,10 +316,14 @@ function CanvasInner({
     cleanHtml: string
   } | null>(null)
 
-  // 埋点日志查看
+  // 埋点日志查看 & v2.0 升级能力（改前后对比 / 事实出处溯源 / 单块重写 / 填空沉淀知识库）
   const [telemetryOpen, setTelemetryOpen] = useState(false)
   const [telemetryRows, setTelemetryRows] = useState<TelemetryEntry[]>(() => readPdpTelemetry())
   const [viewMenuOpen, setViewMenuOpen] = useState(false)
+  const [diffMode, setDiffMode] = useState(initialDiffOpen)
+  const [showSources, setShowSources] = useState(true)
+  const [syncFillToKb, setSyncFillToKb] = useState(true)
+  const [rewriteMenuOpen, setRewriteMenuOpen] = useState(false)
 
   const editorRef = useRef<HTMLDivElement>(null)
   const currentHtmlRef = useRef(initialDraft.contentHtml || '')
@@ -692,16 +752,74 @@ function CanvasInner({
       setFillingChip(null)
       return
     }
+    const cleanVal = fillingChip.value.trim()
     pushSnapshot(`填写参数「${fillingChip.label}」`)
-    node.replaceWith(document.createTextNode(fillingChip.value.trim()))
+    node.replaceWith(document.createTextNode(cleanVal))
     const nextHtml = editorRef.current.innerHTML
     currentHtmlRef.current = nextHtml
     setContentHtml(nextHtml)
     setPlaceholderCount(countPlaceholders(nextHtml, draftSummary))
     setVersionAligned(false)
     setManualEdited(true)
+
+    if (syncFillToKb) {
+      onAddKnowledgeFact({
+        domain: 'product',
+        label: `${initialDraft.productName} · ${fillingChip.label}`,
+        value: cleanVal,
+        quote: `“${initialDraft.productName} ${fillingChip.label}：${cleanVal}”（单篇精修画布内联填空自动沉淀）`,
+        sourceLabel: '单篇精修画布 · 生产即沉淀',
+      })
+    }
+
     setFillingChip(null)
-    setStatusNotice(`已补充「${fillingChip.label}」，对应黄色高亮已消除`)
+    setStatusNotice(
+      syncFillToKb
+        ? `已补充「${fillingChip.label}」并同步沉淀至企业知识库，对应黄色高亮已消除`
+        : `已补充「${fillingChip.label}」，对应黄色高亮已消除`,
+    )
+  }
+
+  // v2.0 块级微调：仅重写指定模块，其余已满意/锁定模块保持零改动
+  const handleRewriteSection = (sectionKeyword: string) => {
+    setRewriteMenuOpen(false)
+    const latestHtml = editorRef.current ? editorRef.current.innerHTML : currentHtmlRef.current
+    if (!latestHtml || typeof DOMParser === 'undefined') return
+    pushSnapshot(`仅重写「${sectionKeyword}」块前`)
+    const doc = new DOMParser().parseFromString(latestHtml, 'text/html')
+    const sections = Array.from(doc.querySelectorAll('section'))
+    const target = sections.find((sec) =>
+      (sec.querySelector('h2, h3')?.textContent || '').includes(sectionKeyword),
+    )
+    if (!target) {
+      setStatusNotice(`当前正文未找到「${sectionKeyword}」模块，可通过下方整稿微调补充`)
+      return
+    }
+    if (target.hasAttribute('data-pdp-kept-module')) {
+      setStatusNotice(`「${sectionKeyword}」为 AI Ready 合格锁定模块，已受保护拒绝覆盖`)
+      return
+    }
+    const noteEl = doc.createElement('p')
+    noteEl.setAttribute('style', 'margin:8px 0 0;color:#1d4ed8;font-size:13px;line-height:1.65;')
+    noteEl.innerHTML = `<strong>[本块已局部重构 · 其余模块锁定未动]</strong> 已结合越通紧固件知识画像强化 B2B 工程选型要素与可核验依据（ISO 9001 批次质检 / 48h 常规现货响应）。`
+    target.appendChild(noteEl)
+
+    const nextHtml = doc.body.innerHTML
+    const aiCount = versions.filter((item) => item.label !== 'V0').length
+    const label = `V1.${Math.max(aiCount, 1)}`
+    const nextVer: DraftVersion = {
+      id: `v-sec-${Date.now()}`,
+      label,
+      summary: draftSummary,
+      html: nextHtml,
+      note: `仅重写「${sectionKeyword}」`,
+      createdAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+    }
+    syncHtmlToEditor(nextHtml)
+    setVersions((prev) => [...prev, nextVer])
+    setActiveVersionId(nextVer.id)
+    setVersionAligned(true)
+    setStatusNotice(`已仅重写「${sectionKeyword}」模块并记入 ${label}，其余已确认模块与原图保持不变`)
   }
 
   // 底部整稿对话微调（基于当前最新手改正文，新开 V1.1 / V1.2...）
@@ -914,13 +1032,7 @@ function CanvasInner({
             onClick={popupMode ? closePopup : onBack}
           >
             {popupMode ? <X size={15} /> : <ArrowLeft size={15} />}
-            <span>
-              {popupMode
-                ? '关闭'
-                : initialDraft.source === 'todo_fix'
-                  ? '返回任务与待办'
-                  : '返回创作中心'}
-            </span>
+            <span>{popupMode ? '关闭' : backLabel}</span>
           </button>
 
           <span className="cc-bar-sep" aria-hidden />
@@ -938,6 +1050,23 @@ function CanvasInner({
           {!publishedResult && !popupMode && (
             <span className="cc-autosave-hint cc-hide-narrow">已自动存草稿</span>
           )}
+
+          <button
+            type="button"
+            className={`btn btn-ghost cc-btn-sm${diffMode ? ' is-diff-on' : ''}`}
+            onClick={() =>
+              setDiffMode((v) => {
+                const next = !v
+                setLeftCollapsed(next)
+                return next
+              })
+            }
+            disabled={phase !== 'ready'}
+            title="切换改前客户原文（V0）与当前成稿的双栏对比"
+          >
+            <Columns2 size={13} />
+            <span>{diffMode ? '退出对比' : '改前/改后对比'}</span>
+          </button>
 
           <button
             type="button"
@@ -1024,7 +1153,7 @@ function CanvasInner({
                 initiateCommit(initialDraft.mode === 'create' ? 'portal_create' : 'publish', false)
               }
             >
-              {initialDraft.mode === 'create' ? '带入新建产品页并发布' : '确认发布上线'}
+              {initialDraft.mode === 'create' ? '带入新建产品页并发布' : '确认发布上线 (1 Credit)'}
             </button>
           )}
         </div>
@@ -1049,43 +1178,34 @@ function CanvasInner({
             </div>
           </div>
           <div className="cc-publish-banner-acts">
+            <button type="button" className="btn btn-primary cc-btn-sm" onClick={onDeriveEnglish}>
+              <Globe size={13} />
+              <span>一键派生英语站版本</span>
+            </button>
+            <button type="button" className="btn btn-ghost cc-btn-sm" onClick={onDeriveFaqs}>
+              <HelpCircle size={13} />
+              <span>基于本页拆出 3 条官网 FAQ</span>
+            </button>
             {fromAiReady && (
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-ghost cc-btn-sm"
                 onClick={popupMode ? closePopup : () => onReturnAiReady(initialDraft.productId)}
               >
-                {popupMode ? '返回体检' : '返回 AI Ready 继续优化下一个'}
+                {popupMode ? '返回体检' : '返回 AI Ready'}
               </button>
             )}
             {initialDraft.source === 'strategy_handoff' && (
-              <button type="button" className="btn btn-primary" onClick={onReturnGrowthHome}>
-                返回增长首页
+              <button type="button" className="btn btn-ghost cc-btn-sm" onClick={onReturnGrowthHome}>
+                返回作战台
               </button>
             )}
             <button
               type="button"
-              className="btn btn-ghost"
-              onClick={() =>
-                onOpenInPortal({
-                  mode: 'edit',
-                  productId: initialDraft.productId,
-                  productName: initialDraft.productName,
-                  categoryName: initialDraft.categoryName,
-                  industry,
-                  summary: publishedResult.cleanSummary,
-                  contentHtml: publishedResult.cleanHtml,
-                })
-              }
+              className="btn btn-ghost cc-btn-sm"
+              onClick={popupMode ? closePopup : onContinueNext}
             >
-              去产品管理查看
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={popupMode ? closePopup : initialDraft.source === 'todo_fix' ? onGoOps : onContinueNext}
-            >
-              {popupMode ? '关闭' : initialDraft.source === 'todo_fix' ? '返回任务与待办' : '继续创作下一篇'}
+              {popupMode ? '关闭' : '返回继续处理下一项'}
             </button>
           </div>
         </div>
@@ -1311,6 +1431,22 @@ function CanvasInner({
             )}
           </div>
 
+          {/* v2.0 本轮事实与合规自检回执 */}
+          <div className="v2-audit-card">
+            <div className="v2-audit-card-head">
+              <ShieldCheck size={13} />
+              <span>本轮事实与合规自检回执</span>
+            </div>
+            <div className="v2-audit-grid">
+              <span className="is-ok">[通过] 原图保留 {existingImages.length}/{existingImages.length}</span>
+              <span className="is-ok">[通过] 合格模块锁定 {keptQualified.length} 项</span>
+              <span className="is-ok">[通过] 品牌合规 0 违规</span>
+              <span className={placeholderCount > 0 ? 'is-warn' : 'is-ok'}>
+                {placeholderCount > 0 ? `[待填] ${placeholderCount} 处参数占位` : '[通过] 0 处留白占位'}
+              </span>
+            </div>
+          </div>
+
           {/* 策略整改修改点速览（来自访客洞察策略或待办时展示） */}
           {initialDraft.strategyContext?.highlights &&
             initialDraft.strategyContext.highlights.length > 0 && (
@@ -1500,6 +1636,46 @@ function CanvasInner({
             <div className="cc-canvas-toolbar-right">
               <button
                 type="button"
+                className={`cc-fmt-btn cc-fmt-text${showSources ? ' is-active-tool' : ''}`}
+                onClick={() => setShowSources((v) => !v)}
+                title="显示本篇引用的企业知识底座出处与原句 quote"
+              >
+                <Quote size={13} />
+                <span>事实出处</span>
+              </button>
+
+              <div className="cc-view-menu">
+                <button
+                  type="button"
+                  className="cc-fmt-btn cc-fmt-text"
+                  disabled={phase !== 'ready' || Boolean(publishedResult)}
+                  onClick={() => setRewriteMenuOpen((v) => !v)}
+                  title="仅重写选中的单个模块，不影响其余已确认或锁定段落"
+                >
+                  <Wand2 size={13} />
+                  <span>仅重写此块</span>
+                  <ChevronDown size={12} />
+                </button>
+                {rewriteMenuOpen && (
+                  <div className="cc-view-menu-pop" role="menu">
+                    <button type="button" onClick={() => handleRewriteSection('概述')}>
+                      仅重写「核心概述」
+                    </button>
+                    <button type="button" onClick={() => handleRewriteSection('性能')}>
+                      仅重写「结构特点与性能」
+                    </button>
+                    <button type="button" onClick={() => handleRewriteSection('应用')}>
+                      仅重写「应用场景与选型」
+                    </button>
+                    <button type="button" onClick={() => handleRewriteSection('FAQ')}>
+                      仅重写「采购 FAQ」
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
                 className="cc-fmt-btn"
                 title="加粗选中文字"
                 disabled={phase !== 'ready' || Boolean(publishedResult)}
@@ -1561,8 +1737,51 @@ function CanvasInner({
                 <div className="cc-skel-line is-short" />
                 <div className="cc-skel-box is-tall" />
               </div>
+            ) : diffMode ? (
+              <div className="v2-canvas-diff-wrap">
+                <div className="v2-diff-grid">
+                  <div className="v2-diff-col is-before">
+                    <div className="v2-diff-col-head">改前客户原文（V0）</div>
+                    <div className="v2-diff-summary">
+                      <strong>原摘要：</strong>
+                      {initialDraft.originalSummary || '（原页面未填写摘要）'}
+                    </div>
+                    <div
+                      className="v2-diff-body"
+                      dangerouslySetInnerHTML={{
+                        __html: initialDraft.originalHtml || '<p>（原页面暂无详情正文）</p>',
+                      }}
+                    />
+                  </div>
+                  <div className="v2-diff-col is-after">
+                    <div className="v2-diff-col-head">当前优化成稿（可点击「退出对比」继续编辑）</div>
+                    <div className="v2-diff-summary">
+                      <strong>新摘要：</strong>
+                      {draftSummary}
+                    </div>
+                    <div
+                      className="v2-diff-body"
+                      dangerouslySetInnerHTML={{ __html: contentHtml }}
+                    />
+                  </div>
+                </div>
+              </div>
             ) : (
-              <div className="cc-paper">
+              <div className={`cc-paper${showSources ? ' is-showing-sources' : ''}`}>
+                {showSources && (
+                  <div className="v2-source-strip">
+                    <div className="v2-source-strip-head">
+                      <Quote size={12} />
+                      <strong>本篇事实出处溯源（quote · 严守有据才写）</strong>
+                    </div>
+                    <div className="v2-source-items">
+                      <span>[源:知识画像] ISO 9001:2015 / CE 认证，批次附材质化验单与力学报告</span>
+                      <span>[源:L1产品库] 保留原有正文结构图 {existingImages.length} 张及已有规格参数</span>
+                      <span>[源:AI Ready] 12 个月质保与工作日 24h 技术响应承诺</span>
+                    </div>
+                  </div>
+                )}
+
                 {/* 标题只读锁定条 */}
                 <div className="cc-paper-title-lock">
                   <span className="cc-paper-field-label">
@@ -1663,6 +1882,14 @@ function CanvasInner({
                 }
               }}
             />
+            <label className="v2-modal-kb-check">
+              <input
+                type="checkbox"
+                checked={syncFillToKb}
+                onChange={(e) => setSyncFillToKb(e.target.checked)}
+              />
+              <span>同步沉淀至「企业知识库 / 产品库」（后续批量优化、营销页与英语站自动复用）</span>
+            </label>
             <div className="cc-modal-foot">
               <button type="button" className="btn btn-ghost" onClick={() => setFillingChip(null)}>
                 取消

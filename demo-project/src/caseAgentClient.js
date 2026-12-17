@@ -29,6 +29,33 @@ export async function fetchCaseActivity(traceId, after = 0, peek = false) {
   return response.json();
 }
 
+export async function analyzeCaseMaterial(payload) {
+  let response;
+  try {
+    response = await fetch(`${caseAgentBase()}/analyze-material`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(40000),
+    });
+  } catch (error) {
+    if (error?.name === "TimeoutError") {
+      throw new Error("资料识别超时，请重试");
+    }
+    throw new Error("未连上客户案例服务");
+  }
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.error || `资料识别失败（${response.status}）`);
+  }
+  return data;
+}
+
 export async function runCustomerCaseAgent(payload) {
   let response;
   try {

@@ -296,6 +296,7 @@ def _finish(turn, ast: dict[str, Any], *, repaired: bool, removed: int) -> dict[
         "tags": ast["tags"],
         "changeSummary": ast["changeSummary"],
         "missingHints": ast["missingHints"],
+        "suggestedRefines": ast.get("suggestedRefines") or [],
         "compliancePassed": True,
         "retainedImageCount": len(turn.images),
         "removedComplianceCount": removed,
