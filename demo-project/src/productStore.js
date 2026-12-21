@@ -3,7 +3,7 @@
  * 打通「产品列表 / 产品编辑页」与「5176 AI Ready 产品详情页信息不足」联动。
  */
 
-const STORAGE_KEY = "growth-portal-products-v2";
+const STORAGE_KEY = "growth-portal-products-v3";
 const TELEMETRY_KEY = "growth-pdp-telemetry-v1";
 
 function svgDataUri(svg) {
@@ -217,6 +217,10 @@ export const SEED_PRODUCTS = [
     id: "bolt-0",
     name: "六角螺栓 M8×30",
     code: "YT-HB-M830",
+    model: "YT-HB-88-M830",
+    weight: "0.018",
+    volume: "0.000012",
+    delivery: "常规现货 3 个工作日内直发",
     category: "紧固件 > 螺栓",
     industry: "紧固件",
     publishedAt: "2026-11-24",
@@ -225,6 +229,22 @@ export const SEED_PRODUCTS = [
     visible: true,
     thumb: "bolt",
     bin: "list",
+    mainImages: [
+      { id: "main-bolt-0", name: "六角螺栓M8x30主图.svg", url: SAMPLE_PRODUCT_IMAGES.hexBoltPhoto, caption: "六角螺栓 M8×30 外观与螺纹实拍" },
+    ],
+    attachments: [
+      { id: "att-bolt-0-1", name: "GB-T5783_六角螺栓M8x30规格与材质化验单.pdf", size: "1.2 MB" },
+    ],
+    customParams: [
+      { key: "材质与强度等级", value: "8.8 级中碳合金钢" },
+      { key: "表面防腐工艺", value: "环保蓝白镀锌（中性盐雾 ≥ 48h）" },
+      { key: "执行标准", value: "GB/T 5783 / DIN 933" },
+    ],
+    moq: "1000 件",
+    priceTiers: [
+      { min: "1000", max: "9999", price: "0.28" },
+      { min: "10000", max: "50000", price: "0.22" },
+    ],
     summary: "越通紧固件六角螺栓 M8×30，品质可靠，用途广泛。",
     contentHtml: BOLT_0_HTML,
     aiOptimized: false,
@@ -233,6 +253,10 @@ export const SEED_PRODUCTS = [
     id: "bolt-1",
     name: "膨胀螺栓 M10×80",
     code: "YT-AB-M1080",
+    model: "YT-AB-M1080",
+    weight: "0.056",
+    volume: "0.00003",
+    delivery: "现货规格 48 小时内发出",
     category: "紧固件 > 螺栓",
     industry: "紧固件",
     publishedAt: "2026-11-23",
@@ -241,6 +265,22 @@ export const SEED_PRODUCTS = [
     visible: true,
     thumb: "bolt",
     bin: "list",
+    mainImages: [
+      { id: "main-bolt-1", name: "膨胀螺栓M10x80主图.svg", url: SAMPLE_PRODUCT_IMAGES.anchorBoltPhoto, caption: "膨胀螺栓 M10×80 套管剖面结构图" },
+    ],
+    attachments: [
+      { id: "att-bolt-1-1", name: "膨胀螺栓M10x80_拉拔测试与钻孔规格书.pdf", size: "1.8 MB" },
+      { id: "att-bolt-1-2", name: "YT-AB-M1080_安装结构尺寸图.dwg", size: "420 KB" },
+    ],
+    customParams: [
+      { key: "推荐安装扭矩", value: "25–30 N·m" },
+      { key: "基体适配要求", value: "C25 及以上实心混凝土" },
+    ],
+    moq: "500 套",
+    priceTiers: [
+      { min: "500", max: "4999", price: "0.65" },
+      { min: "5000", max: "20000", price: "0.52" },
+    ],
     summary: "膨胀螺栓 M10×80，Q235 碳钢镀锌，适用于建筑幕墙与设备基座锚固。",
     contentHtml: BOLT_1_HTML,
     aiOptimized: false,
@@ -249,6 +289,10 @@ export const SEED_PRODUCTS = [
     id: "nut-0",
     name: "法兰螺母 M12",
     code: "YT-FN-M12",
+    model: "YT-FN-M12",
+    weight: "",
+    volume: "",
+    delivery: "常规现货 3 日内发出",
     category: "紧固件 > 螺母",
     industry: "紧固件",
     publishedAt: "2026-11-22",
@@ -257,6 +301,13 @@ export const SEED_PRODUCTS = [
     visible: true,
     thumb: "nut",
     bin: "list",
+    mainImages: [
+      { id: "main-nut-0", name: "法兰螺母M12主图.svg", url: SAMPLE_PRODUCT_IMAGES.flangeNutPhoto, caption: "法兰螺母 M12 齿面防松结构图" },
+    ],
+    attachments: [],
+    customParams: [],
+    moq: "",
+    priceTiers: [],
     summary: "",
     contentHtml: NUT_0_HTML,
     aiOptimized: false,
@@ -265,6 +316,10 @@ export const SEED_PRODUCTS = [
     id: "p1",
     name: "搅拌器",
     code: "SL-MIX-800",
+    model: "SL-MIX-800",
+    weight: "420",
+    volume: "2.4",
+    delivery: "定制排产 15 个工作日内发运",
     category: "产品中心 > 饲料机械",
     industry: "饲料加工机械",
     publishedAt: "2026-11-20",
@@ -273,6 +328,18 @@ export const SEED_PRODUCTS = [
     visible: true,
     thumb: "photo",
     bin: "list",
+    mainImages: [
+      { id: "main-p1", name: "搅拌器主机外观.svg", url: SAMPLE_PRODUCT_IMAGES.mixerPhoto, caption: "多通道称重搅拌器主机与控制柜" },
+    ],
+    attachments: [
+      { id: "att-p1-1", name: "SL-MIX-800_多通道配料搅拌机技术手册.pdf", size: "3.4 MB" },
+    ],
+    customParams: [
+      { key: "额定功率", value: "7.5 kW（380V 三相工业电）" },
+      { key: "接触料仓材质", value: "304 食品级不锈钢" },
+    ],
+    moq: "1 台",
+    priceTiers: [],
     summary: "多通道自动称重饲料搅拌器，支持最多 8 种原料精准配料与计算机联动控制。",
     contentHtml: MIXER_HTML,
     aiOptimized: false,
@@ -281,6 +348,10 @@ export const SEED_PRODUCTS = [
     id: "p2",
     name: "TM900 ProgressiveTraction® 农机轮胎",
     code: "TM900",
+    model: "TM900-PT",
+    weight: "",
+    volume: "",
+    delivery: "",
     category: "产品中心 > 农机轮胎",
     industry: "轮胎制造",
     publishedAt: "2026-11-12",
@@ -289,6 +360,11 @@ export const SEED_PRODUCTS = [
     visible: true,
     thumb: "broken",
     bin: "list",
+    mainImages: [],
+    attachments: [],
+    customParams: [],
+    moq: "",
+    priceTiers: [],
     summary: "",
     contentHtml: "",
     aiOptimized: false,
@@ -297,6 +373,10 @@ export const SEED_PRODUCTS = [
     id: "p3",
     name: "TM1000 High Power",
     code: "TM1000",
+    model: "TM1000-HP",
+    weight: "",
+    volume: "",
+    delivery: "",
     category: "产品中心 > 农机轮胎",
     industry: "轮胎制造",
     publishedAt: "2026-11-12",
@@ -305,6 +385,11 @@ export const SEED_PRODUCTS = [
     visible: true,
     thumb: "broken",
     bin: "list",
+    mainImages: [],
+    attachments: [],
+    customParams: [],
+    moq: "",
+    priceTiers: [],
     summary: "",
     contentHtml: "",
     aiOptimized: false,
@@ -313,6 +398,10 @@ export const SEED_PRODUCTS = [
     id: "p5",
     name: "蓝色卡通防摔手机壳 | 防水防油污 屏幕保护",
     code: "PC-BLUE-01",
+    model: "PC-BLUE-01",
+    weight: "",
+    volume: "",
+    delivery: "",
     category: "产品中心",
     industry: "消费电子配件",
     publishedAt: "2026-11-10",
@@ -321,6 +410,11 @@ export const SEED_PRODUCTS = [
     visible: true,
     thumb: "phone",
     bin: "list",
+    mainImages: [],
+    attachments: [],
+    customParams: [],
+    moq: "",
+    priceTiers: [],
     summary: "",
     contentHtml: "",
     aiOptimized: false,
@@ -383,6 +477,11 @@ export function toEditorProduct(row) {
       weight: "",
       volume: "",
       delivery: "",
+      mainImages: [],
+      attachments: [],
+      customParams: [],
+      moq: "",
+      priceTiers: [],
       summary: "",
       contentHtml: "",
       publishTime: nowDateTime().time,
@@ -399,10 +498,53 @@ export function toEditorProduct(row) {
     weight: row.weight || "",
     volume: row.volume || "",
     delivery: row.delivery || "",
+    mainImages: Array.isArray(row.mainImages) ? clone(row.mainImages) : [],
+    attachments: Array.isArray(row.attachments) ? clone(row.attachments) : [],
+    customParams: Array.isArray(row.customParams) ? clone(row.customParams) : [],
+    moq: row.moq || "",
+    priceTiers: Array.isArray(row.priceTiers) ? clone(row.priceTiers) : [],
     summary: row.summary || "",
     contentHtml: row.contentHtml || "",
     publishTime: row.publishTime || nowDateTime().time,
     aiOptimized: Boolean(row.aiOptimized),
+  };
+}
+
+/** 单向读取编辑页所有有效结构化字段，供 AI 辅助生成富文本（不反向回填） */
+export function collectStructuredProductFields(product = {}) {
+  const fields = [];
+  if (String(product.sku || "").trim()) fields.push({ key: "产品编号（SKU）", value: String(product.sku).trim() });
+  if (String(product.model || "").trim()) fields.push({ key: "产品型号", value: String(product.model).trim() });
+  if (String(product.weight || "").trim()) fields.push({ key: "单品重量", value: `${String(product.weight).trim()} kg` });
+  if (String(product.volume || "").trim()) fields.push({ key: "产品体积", value: `${String(product.volume).trim()} m³` });
+  if (String(product.delivery || "").trim()) fields.push({ key: "交货期", value: String(product.delivery).trim() });
+  if (String(product.moq || "").trim()) fields.push({ key: "最低起订量（MOQ）", value: String(product.moq).trim() });
+
+  const customParams = Array.isArray(product.customParams)
+    ? product.customParams.filter((item) => item?.key?.trim() && item?.value?.trim())
+    : [];
+  customParams.forEach((item) => {
+    fields.push({ key: item.key.trim(), value: item.value.trim() });
+  });
+
+  const priceTiers = Array.isArray(product.priceTiers)
+    ? product.priceTiers.filter((t) => t?.min && t?.price)
+    : [];
+  if (priceTiers.length > 0) {
+    const tierDesc = priceTiers
+      .map((t) => `${t.min}${t.max ? `–${t.max}` : "+"}：¥${t.price}`)
+      .join("；");
+    fields.push({ key: "阶梯参考价", value: tierDesc });
+  }
+
+  const mainImages = Array.isArray(product.mainImages) ? product.mainImages.filter((img) => img?.url) : [];
+  const attachments = Array.isArray(product.attachments) ? product.attachments.filter((att) => att?.name?.trim()) : [];
+
+  return {
+    fields,
+    mainImages,
+    attachments,
+    count: fields.length,
   };
 }
 
@@ -468,10 +610,15 @@ export function publishProductRecord(editorProduct, { aiOptimized = false, aiTag
     code: editorProduct.sku || "",
     category: editorProduct.categoryName || "产品中心",
     industry: editorProduct.industry || "",
-    model: editorProduct.model || "",
-    weight: editorProduct.weight || "",
-    volume: editorProduct.volume || "",
-    delivery: editorProduct.delivery || "",
+    model: editorProduct.model || prev?.model || "",
+    weight: editorProduct.weight || prev?.weight || "",
+    volume: editorProduct.volume || prev?.volume || "",
+    delivery: editorProduct.delivery || prev?.delivery || "",
+    mainImages: Array.isArray(editorProduct.mainImages) ? clone(editorProduct.mainImages) : (prev?.mainImages || []),
+    attachments: Array.isArray(editorProduct.attachments) ? clone(editorProduct.attachments) : (prev?.attachments || []),
+    customParams: Array.isArray(editorProduct.customParams) ? clone(editorProduct.customParams) : (prev?.customParams || []),
+    moq: editorProduct.moq ?? prev?.moq ?? "",
+    priceTiers: Array.isArray(editorProduct.priceTiers) ? clone(editorProduct.priceTiers) : (prev?.priceTiers || []),
     publishedAt: date,
     publishTime: time,
     views: exists ? prev.views : 0,

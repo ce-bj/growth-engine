@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AiSpark, Icon } from "./Icons";
 import ProductAiWorkbenchModal from "./ProductAiWorkbenchModal";
-import { detailRichTextLength, publishProductRecord, startProductAssistOptimize, trackPdpEvent } from "../productStore";
+import { detailRichTextLength, publishProductRecord, trackPdpEvent } from "../productStore";
 
 const TOOLBAR = [
   "↶",
@@ -64,6 +64,7 @@ export default function ProductEditPage({
   const [publishedBanner, setPublishedBanner] = useState(null);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [thinOpen, setThinOpen] = useState(false);
+  const attachFileRef = useRef(null);
 
   const title = product?.title ?? "";
   const sku = product?.sku ?? "";
@@ -71,6 +72,13 @@ export default function ProductEditPage({
   const weight = product?.weight ?? "";
   const volume = product?.volume ?? "";
   const delivery = product?.delivery ?? "";
+  const mainImages = Array.isArray(product?.mainImages) ? product.mainImages : [];
+  const attachments = Array.isArray(product?.attachments) ? product.attachments : [];
+  const customParams = Array.isArray(product?.customParams) ? product.customParams : [];
+  const moq = product?.moq ?? "";
+  const priceTiers = Array.isArray(product?.priceTiers) && product.priceTiers.length
+    ? product.priceTiers
+    : [{ min: "", max: "", price: "" }];
   const summary = product?.summary ?? "";
   const contentHtml = product?.contentHtml ?? "";
   const categoryName = product?.categoryName ?? "";
@@ -104,7 +112,7 @@ export default function ProductEditPage({
     onProductChange({ ...product, [key]: value });
   }
 
-  function handleApplyFromModal({ title: nextTitle, summary: nextSummary, contentHtml: nextHtml, traceId, source, strategy, wasModified }) {
+  function handleApplyFromModal({ summary: nextSummary, contentHtml: nextHtml, traceId, source, strategy, wasModified }) {
     setAppliedMeta({
       traceId,
       source,
@@ -118,11 +126,92 @@ export default function ProductEditPage({
     setPublishedBanner(null);
     onProductChange({
       ...product,
-      title: nextTitle || title,
       summary: nextSummary,
       contentHtml: nextHtml,
     });
     setAiModalOpen(false);
+  }
+
+  function handleDirectPublishFromModal({ summary: nextSummary, contentHtml: nextHtml, traceId, source, strategy, wasModified }) {
+    const nextProduct = {
+      ...product,
+      summary: nextSummary,
+      contentHtml: nextHtml,
+    };
+    const saved = publishProductRecord(nextProduct, {
+      aiOptimized: true,
+      contentThin: false,
+    });
+    const fromAiReady = Boolean(aiReadyContext || source === "ai_ready_optimize");
+
+    trackPdpEvent("pdp_ai_user_publish", {
+      optimize_trace_id: traceId,
+      source,
+      mode: "optimize",
+      product_id: saved.id,
+      strategy,
+      adopt_type: wasModified ? "edited_adopt" : "full_adopt",
+      ai_ready_synced: fromAiReady,
+    });
+
+    onProductChange({
+      ...nextProduct,
+      bizId: saved.id,
+      publishTime: saved.publishTime,
+      aiOptimized: saved.aiOptimized,
+    });
+    setAppliedMeta(null);
+    setDirty(false);
+    setAiModalOpen(false);
+    setPublishedBanner({
+      fromAiReady,
+      productName: saved.name,
+      publishTime: saved.publishTime,
+    });
+    onPublished?.({
+      productId: saved.id,
+      productName: saved.name,
+      fromAiReady,
+      aiReadyContext,
+    });
+  }
+
+  function handleAddAttachmentFile(file) {
+    if (!file) return;
+    const sizeText = file.size >= 1024 * 1024
+      ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+    update("attachments", [
+      ...attachments,
+      { id: `att-${Date.now()}`, name: file.name, size: sizeText },
+    ]);
+  }
+
+  function updateCustomParam(index, field, val) {
+    const next = customParams.map((item, i) => (i === index ? { ...item, [field]: val } : item));
+    update("customParams", next);
+  }
+
+  function addCustomParam() {
+    update("customParams", [...customParams, { key: "", value: "" }]);
+  }
+
+  function removeCustomParam(index) {
+    update("customParams", customParams.filter((_, i) => i !== index));
+  }
+
+  function updatePriceTier(index, field, val) {
+    const next = priceTiers.map((item, i) => (i === index ? { ...item, [field]: val } : item));
+    update("priceTiers", next);
+  }
+
+  function addPriceTier() {
+    update("priceTiers", [...priceTiers, { min: "", max: "", price: "" }]);
+  }
+
+  function removePriceTier(index) {
+    const next = priceTiers.filter((_, i) => i !== index);
+    update("priceTiers", next.length ? next : [{ min: "", max: "", price: "" }]);
   }
 
   function handleUndoAiApply() {
@@ -190,9 +279,8 @@ export default function ProductEditPage({
 
   function optimizeFromPublish() {
     setThinOpen(false);
-    setDirty(false);
-    startProductAssistOptimize(product);
-    onBack?.();
+    setModalSource("product_publish_thin_intercept");
+    setAiModalOpen(true);
   }
 
   function handleAttemptBack() {
@@ -213,46 +301,41 @@ export default function ProductEditPage({
         <h1>{product?.bizId ? "编辑产品" : "新增产品"}</h1>
         {aiReadyContext && (
           <span className="edit-aiready-pill">
-            来自 AI Ready · 产品详情页信息不足（行业锁定：{aiReadyContext.industry}）
+            AI Ready · {aiReadyContext.industry}
           </span>
         )}
-        {dirty && (
-          <span className="edit-unsaved-pill">有未发布更改（无草稿态，请核对后点击「发布」）</span>
-        )}
+        {dirty && <span className="edit-unsaved-pill">未发布</span>}
       </header>
 
-      {/* 回填后待发布引导横幅 */}
+      {/* 回填后待发布横幅 */}
       {appliedMeta && dirty && (
         <div className="edit-ai-applied-bar">
           <div>
-            <strong>AI 优化内容已回填至「摘要描述」与「产品描述」</strong>
-            <span>（尚未对外发布，请核对无误后点击底部「发布」按钮正式上线）</span>
+            <strong>已填入摘要与产品详情</strong>
+            <span>尚未发布</span>
           </div>
           <div className="edit-ai-applied-actions">
             <button type="button" className="btn" onClick={handleUndoAiApply}>
-              撤销本次 AI 回填
+              撤销
             </button>
             <button type="button" className="btn" onClick={openAiModalFromButton}>
               再次优化
             </button>
             <button type="button" className="btn btn-primary" onClick={handlePublish}>
-              立即发布上线
+              立即发布
             </button>
           </div>
         </div>
       )}
 
-      {/* 发布成功横幅（AI Ready 来源给出返回继续处理下一个的快捷引导） */}
+      {/* 发布成功横幅 */}
       {publishedBanner && (
         <div className="edit-published-bar">
           <div>
-            <strong>「{publishedBanner.productName}」已发布上线</strong>
+            <strong>已发布</strong>
             <span>
-              （发布时间 {publishedBanner.publishTime}
-              {publishedBanner.fromAiReady
-                ? " · AI Ready 中该产品状态已同步更新为「已通过 · AI优化」，本期不复检"
-                : ""}
-              ）
+              {publishedBanner.publishTime}
+              {publishedBanner.fromAiReady ? " · AI Ready 已同步" : ""}
             </span>
           </div>
           <div className="edit-ai-applied-actions">
@@ -262,7 +345,7 @@ export default function ProductEditPage({
                 className="btn btn-primary"
                 onClick={() => onReturnAiReady(product?.bizId)}
               >
-                返回 AI Ready 继续优化下一个
+                返回 AI Ready 继续优化
               </button>
             )}
             <button type="button" className="btn" onClick={() => onBack?.()}>
@@ -410,9 +493,30 @@ export default function ProductEditPage({
 
             <div className="form-item">
               <label className="form-label">产品图片</label>
-              <p className="upload-hint">可将本地文件拖拽到此处上传</p>
-              <div className="upload-box image">
-                <Icon name="plus" size={28} />
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                {mainImages.map((img) => (
+                  <div
+                    key={img.id}
+                    style={{
+                      width: 88,
+                      height: 88,
+                      border: "1px solid #e2e8f0",
+                      borderRadius: 4,
+                      overflow: "hidden",
+                      background: "#f8fafc",
+                    }}
+                    title={img.caption || img.name}
+                  >
+                    <img
+                      src={img.url}
+                      alt={img.caption || img.name}
+                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                    />
+                  </div>
+                ))}
+                <div className="upload-box image">
+                  <Icon name="plus" size={28} />
+                </div>
               </div>
             </div>
 
@@ -500,11 +604,52 @@ export default function ProductEditPage({
 
                 <div className="form-item">
                   <label className="form-label">产品附件</label>
-                  <div className="attach-zone">
-                    <div className="hint">可将本地文件拖拽到此处上传</div>
-                    <button className="btn btn-primary" type="button">
-                      添加文件
-                    </button>
+                  <div className="attach-zone" style={{ flexDirection: "column", alignItems: "flex-start", gap: 8 }}>
+                    {attachments.length > 0 && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, width: "100%" }}>
+                        {attachments.map((att) => (
+                          <span
+                            key={att.id}
+                            className="tag blue"
+                            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                          >
+                            {att.name}
+                            {att.size ? ` (${att.size})` : ""}
+                            <button
+                              className="x"
+                              type="button"
+                              onClick={() =>
+                                update(
+                                  "attachments",
+                                  attachments.filter((item) => item.id !== att.id),
+                                )
+                              }
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <button
+                        className="btn btn-primary"
+                        type="button"
+                        onClick={() => attachFileRef.current?.click()}
+                      >
+                        添加文件
+                      </button>
+                      <input
+                        ref={attachFileRef}
+                        type="file"
+                        accept=".pdf,.doc,.docx,.dwg,.step,.stp,.xls,.xlsx"
+                        hidden
+                        onChange={(e) => {
+                          handleAddAttachmentFile(e.target.files?.[0]);
+                          e.target.value = "";
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -574,7 +719,7 @@ export default function ProductEditPage({
                       ) : (
                         <div className="rich-empty-guide">
                           <p>
-                            当前产品详情正文为空。点击右上角「<strong>AI优化详情</strong>」补充资料后生成。
+                            暂无产品详情，可点击右上角「<strong>AI优化详情</strong>」生成。
                           </p>
                         </div>
                       )}
@@ -667,13 +812,34 @@ export default function ProductEditPage({
             </button>
             {paramOpen ? (
               <div className="collapse-body">
-                <div className="section-head bar" style={{ marginBottom: 16, cursor: "default" }}>
-                  参数
-                </div>
-                <div className="form-item">
-                  <label className="form-label">参数1</label>
-                  <input className="input" />
-                </div>
+                {customParams.map((item, idx) => (
+                  <div
+                    key={`param-${idx}`}
+                    className="form-item"
+                    style={{ display: "flex", alignItems: "center", gap: 8, maxWidth: 640 }}
+                  >
+                    <input
+                      className="input"
+                      style={{ width: 180 }}
+                      placeholder="参数名"
+                      value={item.key}
+                      onChange={(e) => updateCustomParam(idx, "key", e.target.value)}
+                    />
+                    <input
+                      className="input"
+                      style={{ flex: 1 }}
+                      placeholder="参数值"
+                      value={item.value}
+                      onChange={(e) => updateCustomParam(idx, "value", e.target.value)}
+                    />
+                    <button className="link-btn" type="button" onClick={() => removeCustomParam(idx)}>
+                      删除
+                    </button>
+                  </div>
+                ))}
+                <button className="link-btn" type="button" onClick={addCustomParam}>
+                  + 添加参数
+                </button>
               </div>
             ) : null}
           </section>
@@ -744,11 +910,10 @@ export default function ProductEditPage({
                   <input
                     className="input"
                     placeholder="请输入最低起订量"
+                    value={moq}
+                    onChange={(e) => update("moq", e.target.value)}
                     style={{ maxWidth: 360 }}
                   />
-                  <p className="note-text">
-                    若产品有多个规格，最低起订量针对每个规格分别生效；下单时各规格购买数量均需满足最低起订量。
-                  </p>
                 </div>
 
                 <table className="tier-table">
@@ -764,37 +929,53 @@ export default function ProductEditPage({
                     </tr>
                   </thead>
                   <tbody>
-                    <tr>
-                      <td>
-                        <div className="ops">
-                          <button className="link-btn" type="button">
-                            删除
-                          </button>
-                          <button className="link-btn" type="button">
-                            添加
-                          </button>
-                        </div>
-                      </td>
-                      <td>
-                        <input className="input" defaultValue="1" style={{ width: 80 }} />
-                      </td>
-                      <td>
-                        <input className="input" defaultValue="2" style={{ width: 80 }} />
-                      </td>
-                      <td>
-                        <input className="input" defaultValue="1" style={{ width: 80 }} />
-                      </td>
-                      <td>
-                        <div className="tier-preview">
-                          购买数量 1-2 个：批发价 ¥1 / 个 如果 &gt; 2个，价格按 ¥1 / 个。
-                        </div>
-                      </td>
-                    </tr>
+                    {priceTiers.map((tier, idx) => (
+                      <tr key={`tier-${idx}`}>
+                        <td>
+                          <div className="ops">
+                            <button className="link-btn" type="button" onClick={() => removePriceTier(idx)}>
+                              删除
+                            </button>
+                            <button className="link-btn" type="button" onClick={addPriceTier}>
+                              添加
+                            </button>
+                          </div>
+                        </td>
+                        <td>
+                          <input
+                            className="input"
+                            value={tier.min}
+                            onChange={(e) => updatePriceTier(idx, "min", e.target.value)}
+                            style={{ width: 80 }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input"
+                            value={tier.max}
+                            onChange={(e) => updatePriceTier(idx, "max", e.target.value)}
+                            style={{ width: 80 }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input"
+                            value={tier.price}
+                            onChange={(e) => updatePriceTier(idx, "price", e.target.value)}
+                            style={{ width: 80 }}
+                          />
+                        </td>
+                        <td>
+                          <div className="tier-preview">
+                            {tier.min && tier.price
+                              ? `购买数量 ${tier.min}${tier.max ? `–${tier.max}` : "+"}：批发价 ¥${tier.price}`
+                              : "—"}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
-                <p className="note-text">
-                  若实际购买数量大于设置的最大阶梯数量，则按最后一个阶梯的价格计算。
-                </p>
               </div>
             ) : null}
           </section>
@@ -821,6 +1002,7 @@ export default function ProductEditPage({
         aiReadyContext={aiReadyContext}
         onClose={() => setAiModalOpen(false)}
         onApply={handleApplyFromModal}
+        onDirectPublish={handleDirectPublishFromModal}
       />
 
       {thinOpen && (
@@ -828,7 +1010,7 @@ export default function ProductEditPage({
           <div className="pdp-subdialog is-wide" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
             <h3>字数过少</h3>
             <p>
-              当前详情正文共 {detailRichTextLength(contentHtml)} 字。搜索引擎和AI能读到的内容有限，介绍和引用时不容易用到这个页面，建议优化后再发布。
+              当前详情正文共 {detailRichTextLength(contentHtml)} 字，建议优化后再发布。
             </p>
             <div className="pdp-subdialog-actions">
               <button type="button" className="pdp-btn" onClick={() => setThinOpen(false)}>
@@ -837,27 +1019,20 @@ export default function ProductEditPage({
               <button type="button" className="pdp-btn" onClick={forcePublishShort}>
                 不优化，直接发布
               </button>
-              <span className="pdp-tip">
-                <button type="button" className="pdp-btn is-primary" onClick={optimizeFromPublish} aria-describedby="pdp-optimize-tip">
-                  去 AI 一键优化
-                </button>
-                <span className="pdp-tip-bubble" id="pdp-optimize-tip" role="tooltip">
-                  AI 会结合产品名称、行业规范和现有正文重写详情，补全产品是什么、用在哪里等关键信息，让搜索引擎和 AI 介绍、引用这个产品详情页时有内容可用。
-                </span>
-              </span>
+              <button type="button" className="pdp-btn is-primary" onClick={optimizeFromPublish}>
+                去 AI 一键优化
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* 无草稿态未发布离开防呆弹窗 */}
+      {/* 未发布离开防呆弹窗 */}
       {leaveConfirmOpen && (
         <div className="pdp-submask" onClick={() => setLeaveConfirmOpen(false)}>
           <div className="pdp-subdialog" onClick={(e) => e.stopPropagation()}>
-            <h3>当前修改尚未发布，确认离开吗？</h3>
-            <p>
-              产品详情后台当前无草稿箱状态。离开编辑页后，刚刚回填或修改的摘要与正文将全部清空（且不会同步更新 AI Ready 状态）。
-            </p>
+            <h3>尚未发布，确认离开？</h3>
+            <p>离开后未发布的修改将丢失。</p>
             <div className="pdp-subdialog-actions">
               <button type="button" className="pdp-btn" onClick={() => setLeaveConfirmOpen(false)}>
                 留在编辑页
@@ -871,7 +1046,7 @@ export default function ProductEditPage({
                   onBack?.();
                 }}
               >
-                放弃修改并离开
+                放弃并离开
               </button>
             </div>
           </div>

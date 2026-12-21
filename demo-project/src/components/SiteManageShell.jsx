@@ -9,6 +9,7 @@ import {
   FAQ_DIMENSIONS,
   addDraft,
   applyFaqScenario,
+  getFaqCategories,
   getFaqs,
   deleteFaqs,
   publishAllDrafts,
@@ -233,12 +234,19 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
   const [atTop, setAtTop] = useState(true);
   const stageRef = useRef(null);
   const faqToastTimer = useRef(0);
+  const faqCategories = useMemo(() => getFaqCategories(), []);
+  const defaultFaqCategory = faqCategories[0] || { id: "", name: "常见问题" };
   const [faqs, setFaqs] = useState(() => getFaqs());
   const [faqConfirm, setFaqConfirm] = useState(false);
   const [faqAdd, setFaqAdd] = useState(false);
   const [faqBusy, setFaqBusy] = useState(false);
   const [faqToast, setFaqToast] = useState("");
-  const [faqForm, setFaqForm] = useState({ question: "", answer: "", dimension: FAQ_DIMENSIONS[0] });
+  const [faqForm, setFaqForm] = useState({
+    question: "",
+    answer: "",
+    dimension: FAQ_DIMENSIONS[0],
+    categoryId: defaultFaqCategory.id,
+  });
   const [faqEditing, setFaqEditing] = useState(null);
   const [faqSortKey, setFaqSortKey] = useState("time");
   const [faqPage, setFaqPage] = useState(1);
@@ -368,13 +376,23 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
 
   function openFaqCreate() {
     setFaqEditing(null);
-    setFaqForm({ question: "", answer: "", dimension: FAQ_DIMENSIONS[0] });
+    setFaqForm({
+      question: "",
+      answer: "",
+      dimension: FAQ_DIMENSIONS[0],
+      categoryId: defaultFaqCategory.id,
+    });
     setFaqAdd(true);
   }
 
   function openFaqEdit(row) {
     setFaqEditing(row.id);
-    setFaqForm({ question: row.question, answer: row.answer, dimension: row.dimension });
+    setFaqForm({
+      question: row.question,
+      answer: row.answer,
+      dimension: row.dimension,
+      categoryId: row.categoryId || defaultFaqCategory.id,
+    });
     setFaqAdd(true);
   }
 
@@ -384,7 +402,12 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
       showFaqToast("请先填写问题和答案");
       return;
     }
-    setFaqForm({ question: "", answer: "", dimension: FAQ_DIMENSIONS[0] });
+    setFaqForm({
+      question: "",
+      answer: "",
+      dimension: FAQ_DIMENSIONS[0],
+      categoryId: defaultFaqCategory.id,
+    });
     setFaqEditing(null);
     setFaqAdd(false);
     showFaqToast(faqEditing ? "已保存" : "已保存为草稿，草稿不计入体检达标");
@@ -742,7 +765,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
                             />
                           </td>
                           <td className="sms-faq-q">{row.question}</td>
-                          <td>常见问题</td>
+                          <td>{row.category || defaultFaqCategory.name}</td>
                           <td>{row.time}</td>
                           <td><span className={`sms-tag${row.status === "draft" ? " is-draft" : ""}`}>{row.status === "published" ? "已发布" : "草稿"}</span></td>
                           <td>
@@ -875,8 +898,19 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
         <div className="sms-mask">
           <div className="sms-dialog" role="dialog" aria-modal="true">
             <h2>{faqEditing ? "编辑常见问题" : "新增常见问题"}</h2>
-            <p>{faqEditing ? "所属分类：常见问题" : "手动新增先存为草稿，所属分类为常见问题。草稿不计入体检达标。"}</p>
+            <p>{faqEditing ? "可调整所属分类、问题与答案。" : "手动新增先存为草稿，默认归入第一个分类。草稿不计入体检达标。"}</p>
             <div className="sms-form">
+              <select
+                aria-label="所属分类"
+                value={faqForm.categoryId}
+                onChange={(event) => setFaqForm((current) => ({ ...current, categoryId: event.target.value }))}
+              >
+                {faqCategories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
               <input value={faqForm.question} placeholder="问题" onChange={(event) => setFaqForm((current) => ({ ...current, question: event.target.value }))} />
               <textarea rows={3} value={faqForm.answer} placeholder="答案" onChange={(event) => setFaqForm((current) => ({ ...current, answer: event.target.value }))} />
             </div>

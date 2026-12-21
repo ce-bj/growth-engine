@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AiSpark } from "./Icons";
-import { countFaqs, generateFaqs, planFaqGenerate } from "../faqStore";
+import { countFaqs, generateFaqs, getFaqCategories, planFaqGenerate, resolveFaqCategory } from "../faqStore";
 import "./product-ai-workbench.css";
 
 const STEPS = [
@@ -32,7 +32,10 @@ function SuiteBar() {
 }
 
 export default function FaqAiDialog({ open, onClose, onBusy }) {
+  const categories = getFaqCategories();
+  const defaultCategoryId = categories[0]?.id || "";
   const [phase, setPhase] = useState("form");
+  const [categoryId, setCategoryId] = useState(defaultCategoryId);
   const [runStep, setRunStep] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [result, setResult] = useState(null);
@@ -50,11 +53,12 @@ export default function FaqAiDialog({ open, onClose, onBusy }) {
     }
     clearTimers();
     setPhase("form");
+    setCategoryId(defaultCategoryId);
     setRunStep(0);
     setElapsedSec(0);
     setResult(null);
     return () => clearTimers();
-  }, [open, onBusy]);
+  }, [open, onBusy, defaultCategoryId]);
 
   useEffect(() => {
     if (!open) return;
@@ -82,10 +86,12 @@ export default function FaqAiDialog({ open, onClose, onBusy }) {
   if (!open) return null;
 
   const plan = planFaqGenerate(undefined, "app");
-  const canFill = plan.count > 0;
+  const hasCategories = categories.length > 0;
+  const canFill = plan.count > 0 && hasCategories;
 
   function start() {
     if (!canFill || phase === "generating") return;
+    const targetCategory = resolveFaqCategory(categoryId);
     clearTimers();
     setPhase("generating");
     setRunStep(0);
@@ -95,8 +101,12 @@ export default function FaqAiDialog({ open, onClose, onBusy }) {
     );
     next.push(
       window.setTimeout(() => {
-        const added = generateFaqs("app");
-        setResult({ added: added.length, published: countFaqs().published });
+        const added = generateFaqs("app", targetCategory.id);
+        setResult({
+          added: added.length,
+          published: countFaqs().published,
+          category: targetCategory.name,
+        });
         setPhase("done");
       }, 650 * STEPS.length + 380),
     );
@@ -175,6 +185,28 @@ export default function FaqAiDialog({ open, onClose, onBusy }) {
                 </div>
 
                 <div className="pdp-field">
+                  <label className="pdp-label" htmlFor="faq-target-category">
+                    发布至分类
+                  </label>
+                  <select
+                    id="faq-target-category"
+                    className="pdp-select pdp-faq-select"
+                    value={categoryId}
+                    onChange={(event) => setCategoryId(event.target.value)}
+                  >
+                    {categories.length > 0 ? (
+                      categories.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.name}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="">暂无分类</option>
+                    )}
+                  </select>
+                </div>
+
+                <div className="pdp-field">
                   <span className="pdp-label">参考资料与知识画像</span>
                   <p className="pdp-faq-ref">
                     自动读取官网的公司信息、产品与主营业务、资质荣誉、客户案例、服务网络与售后承诺，避免与已有问答重复。
@@ -201,7 +233,9 @@ export default function FaqAiDialog({ open, onClose, onBusy }) {
                   </button>
                   {!canFill && (
                     <span className="faq-ai-submit-tip" role="tooltip">
-                      当前已发布FAQ已满20条，暂不可继续生成。
+                      {!hasCategories
+                        ? "当前常见问题应用下暂无分类，请先在分类管理中新建分类。"
+                        : "当前已发布FAQ已满20条，暂不可继续生成。"}
                     </span>
                   )}
                 </span>
@@ -256,7 +290,7 @@ export default function FaqAiDialog({ open, onClose, onBusy }) {
             <div className="pdp-modal-body">
               <div className="pdp-faq-done">
                 <span className="pdp-faq-done-badge" aria-hidden="true">✓</span>
-                <h3>已补充并发布 {result.added} 条 FAQ</h3>
+                <h3>已补充并发布 {result.added} 条 FAQ 至「{result.category}」</h3>
                 <p>
                   常见问题列表中现在共有 {result.published} 条已发布问答，已自动避开重复条目。
                 </p>

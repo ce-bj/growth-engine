@@ -5,6 +5,21 @@ const EXTRA_COUNT = 5
 
 export const FAQ_DIMENSIONS = ['产品参数与选型', '定制与服务流程', '交付与售后保障', '公司资质与实力', '行业合作案例']
 
+export const FAQ_CATEGORIES = [
+  { id: '1724995909930405888', name: '常见问题' },
+  { id: '1724995909930405889', name: '产品选型' },
+  { id: '1724995909930405890', name: '交付与售后' },
+  { id: '1724995909930405891', name: '企业与资质' },
+]
+
+export function getFaqCategories() {
+  return FAQ_CATEGORIES.map((item) => ({ ...item }))
+}
+
+export function resolveFaqCategory(categoryId) {
+  return FAQ_CATEGORIES.find((item) => item.id === categoryId) || FAQ_CATEGORIES[0]
+}
+
 function nowText() {
   const date = new Date()
   const pad = (value) => String(value).padStart(2, '0')
@@ -12,12 +27,12 @@ function nowText() {
 }
 
 const SEED = [
-  { id: 'm1', key: 'what', question: '你们是做什么的？', answer: '越通紧固件生产紧固件，已公开的产品包括六角螺栓 M8×30。', status: 'published', dimension: '产品参数与选型', origin: 'manual', time: '2026-11-20 09:12:08' },
-  { id: 'm2', key: 'city', question: '公司在哪个城市？', answer: '公司在河北省邯郸市永年区。', status: 'published', dimension: '公司资质与实力', origin: 'manual', time: '2026-11-18 14:03:21' },
-  { id: 'm3', key: 'phone', question: '联系电话是多少？', answer: '联系电话是 0310-88888888。', status: 'published', dimension: '公司资质与实力', origin: 'manual', time: '2026-11-18 14:06:02' },
-  { id: 'm4', key: 'cert', question: '有没有体系认证？', answer: '公司通过 ISO 9001 认证。', status: 'published', dimension: '公司资质与实力', origin: 'manual', time: '2026-11-12 10:22:40' },
-  { id: 'm5', key: 'brand', question: '品牌对外怎么称呼？', answer: '对外统一称为越通紧固件。', status: 'draft', dimension: '公司资质与实力', origin: 'manual', time: '2026-11-26 16:40:11' },
-  { id: 'm6', key: 'capacity', question: '年产能是多少？', answer: '年产能 5 万吨。', status: 'draft', dimension: '公司资质与实力', origin: 'manual', time: '2026-11-26 16:41:02' },
+  { id: 'm1', key: 'what', question: '你们是做什么的？', answer: '越通紧固件生产紧固件，已公开的产品包括六角螺栓 M8×30。', status: 'published', dimension: '产品参数与选型', categoryId: FAQ_CATEGORIES[0].id, category: FAQ_CATEGORIES[0].name, origin: 'manual', time: '2026-11-20 09:12:08' },
+  { id: 'm2', key: 'city', question: '公司在哪个城市？', answer: '公司在河北省邯郸市永年区。', status: 'published', dimension: '公司资质与实力', categoryId: FAQ_CATEGORIES[0].id, category: FAQ_CATEGORIES[0].name, origin: 'manual', time: '2026-11-18 14:03:21' },
+  { id: 'm3', key: 'phone', question: '联系电话是多少？', answer: '联系电话是 0310-88888888。', status: 'published', dimension: '公司资质与实力', categoryId: FAQ_CATEGORIES[0].id, category: FAQ_CATEGORIES[0].name, origin: 'manual', time: '2026-11-18 14:06:02' },
+  { id: 'm4', key: 'cert', question: '有没有体系认证？', answer: '公司通过 ISO 9001 认证。', status: 'published', dimension: '公司资质与实力', categoryId: FAQ_CATEGORIES[0].id, category: FAQ_CATEGORIES[0].name, origin: 'manual', time: '2026-11-12 10:22:40' },
+  { id: 'm5', key: 'brand', question: '品牌对外怎么称呼？', answer: '对外统一称为越通紧固件。', status: 'draft', dimension: '公司资质与实力', categoryId: FAQ_CATEGORIES[0].id, category: FAQ_CATEGORIES[0].name, origin: 'manual', time: '2026-11-26 16:40:11' },
+  { id: 'm6', key: 'capacity', question: '年产能是多少？', answer: '年产能 5 万吨。', status: 'draft', dimension: '公司资质与实力', categoryId: FAQ_CATEGORIES[0].id, category: FAQ_CATEGORIES[0].name, origin: 'manual', time: '2026-11-26 16:41:02' },
 ]
 
 const CANDIDATES = [
@@ -52,8 +67,19 @@ const CANDIDATES = [
 let items = readStored()
 const listeners = new Set()
 
+function normalizeItem(item) {
+  const matched = item.categoryId
+    ? resolveFaqCategory(item.categoryId)
+    : FAQ_CATEGORIES.find((entry) => entry.name === item.category) || FAQ_CATEGORIES[0]
+  return {
+    ...item,
+    categoryId: matched.id,
+    category: item.category || matched.name,
+  }
+}
+
 function clone(list) {
-  return list.map((item) => ({ ...item }))
+  return list.map((item) => normalizeItem({ ...item }))
 }
 
 function readStored() {
@@ -139,14 +165,17 @@ function rankCandidates(list) {
   return ranked
 }
 
-export function generateFaqs(entry) {
+export function generateFaqs(entry, categoryId) {
   const plan = planFaqGenerate(items, entry)
   if (plan.mode !== 'fill') return []
+  const targetCategory = resolveFaqCategory(categoryId)
   const stamp = Date.now()
   const picked = rankCandidates(items).slice(0, plan.count).map((item, index) => ({
     ...item,
     id: `ai-${stamp}-${index}`,
     status: 'published',
+    categoryId: targetCategory.id,
+    category: targetCategory.name,
     origin: 'ai',
     time: nowText(),
   }))
@@ -172,14 +201,20 @@ export function publishFaqs(ids) {
   commit(items.map((item) => (picked.has(item.id) ? { ...item, status: 'published' } : item)))
 }
 
-export function updateFaq(id, { question, answer }) {
+export function updateFaq(id, { question, answer, categoryId }) {
   const text = question.trim()
   const body = answer.trim()
   if (!text || !body) return null
+  const targetCategory = categoryId ? resolveFaqCategory(categoryId) : null
   let updated = null
   commit(items.map((item) => {
     if (item.id !== id) return item
-    updated = { ...item, question: text, answer: body }
+    updated = {
+      ...item,
+      question: text,
+      answer: body,
+      ...(targetCategory ? { categoryId: targetCategory.id, category: targetCategory.name } : {}),
+    }
     return updated
   }))
   return updated
@@ -190,10 +225,11 @@ export function deleteFaqs(ids) {
   commit(items.filter((item) => !picked.has(item.id)))
 }
 
-export function addDraft({ question, answer, dimension }) {
+export function addDraft({ question, answer, dimension, categoryId }) {
   const text = question.trim()
   const body = answer.trim()
   if (!text || !body) return null
+  const targetCategory = resolveFaqCategory(categoryId)
   const row = {
     id: `manual-${Date.now()}`,
     key: `manual-${Date.now()}`,
@@ -201,6 +237,8 @@ export function addDraft({ question, answer, dimension }) {
     answer: body,
     status: 'draft',
     dimension: FAQ_DIMENSIONS.includes(dimension) ? dimension : FAQ_DIMENSIONS[3],
+    categoryId: targetCategory.id,
+    category: targetCategory.name,
     origin: 'manual',
     time: nowText(),
   }
@@ -214,6 +252,8 @@ export function applyFaqScenario(name) {
       ...item,
       id: `preset-draft-${index}`,
       status: 'draft',
+      categoryId: FAQ_CATEGORIES[0].id,
+      category: FAQ_CATEGORIES[0].name,
       origin: 'manual',
       time: nowText(),
     }))

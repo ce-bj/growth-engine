@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { readyData } from './readyData.js'
 import ProductDetailGap from './ProductDetailGap.jsx'
-import { generateFaqs, getFaqs, planFaqGenerate, subscribeFaqs } from './faqStore.js'
+import { generateFaqs, getFaqCategories, getFaqs, planFaqGenerate, resolveFaqCategory, subscribeFaqs } from './faqStore.js'
 import { getPdpReadyState, subscribePdpReadyState } from './pdpReadyStore.js'
 import { setOptimizeDone } from './readyRecheckStore.js'
 import './ready.css'
@@ -1027,11 +1027,16 @@ const CERT_EMPTY_PAGES = [
   { name: '荣誉资质详情', url: '/certifications/detail' },
 ]
 
-function EmptyPageMock({ published, pagesRemoved, onPublished, onTogglePages }) {
+const PRODUCT_EMPTY_PAGES = [
+  { name: '产品列表', url: '/products' },
+  { name: '产品详情页', url: '/products/detail' },
+]
+
+function EmptyPageMock({ published, pagesRemoved, onPublished, onTogglePages, productMode, onProductMode }) {
   return (
     <details className="empty-gate-mock">
-      <summary>原型 · 资质证书空页面校验数据（只影响资质证书点忽略时的判断）</summary>
-      <p>已发布数据只算此刻后台已发布条数，草稿不算。页面按配置服务返回的未删除页面判断，地址以接口为准；下面用安装后的默认地址演示，详情页需要单独删除。</p>
+      <summary>原型 · 空页面校验演示（荣誉资质 / 产品详情 0 条态）</summary>
+      <p>已发布数据只算此刻后台显示/已发布条数，草稿与隐藏不算。页面按配置服务返回的未删除页面判断，地址以接口为准；详情页需要单独删除。</p>
       <div className="see-mock" role="group" aria-label="资质证书空页面校验">
         <span>
           荣誉资质 · 已发布 {published} 条 · 页面{pagesRemoved ? '已删除' : '已绑定'}
@@ -1046,7 +1051,77 @@ function EmptyPageMock({ published, pagesRemoved, onPublished, onTogglePages }) 
           {pagesRemoved ? '恢复绑定页面' : '删除绑定页面'}
         </button>
       </div>
+      <div className="see-mock" role="group" aria-label="产品详情 0 条态短期止血演示">
+        <span>产品详情（Sitemap 检测）</span>
+        <button type="button" className={productMode === 'normal' ? 'is-on' : ''} onClick={() => onProductMode('normal')}>
+          正常（抽检 10 条）
+        </button>
+        <button type="button" className={productMode === 'zero-bound' ? 'is-on' : ''} onClick={() => onProductMode('zero-bound')}>
+          0 条 · 仍有产品页（拦截忽略）
+        </button>
+        <button type="button" className={productMode === 'zero-unbound' ? 'is-on' : ''} onClick={() => onProductMode('zero-unbound')}>
+          0 条 · 无产品页/自定义应用（可忽略）
+        </button>
+      </div>
     </details>
+  )
+}
+
+function ProductEmptyCard({ item, state, ignoreReason, onIgnore, onRestore, productMode }) {
+  const ignored = state === 'ignored'
+  return (
+    <div id={`opt-item-${item.id}`} {...marks(S.card)} className={`opt-card${ignored ? ' is-ignored' : ''}`}>
+      <span {...marks(S.card)} className="icon">
+        <AiIcon scopes={[S.card]} name={ignored ? 'x-circle' : 'sparkle'} size={16} />
+      </span>
+      <div {...marks(S.card)} className="main">
+        <div {...marks(S.card)} className="head">
+          <h4 {...marks(S.card)} className="title">
+            {item.title}
+          </h4>
+          {ignored ? (
+            <span {...marks(S.card)} className="badge is-ignored">
+              <AiIcon scopes={[S.card]} name="x-circle" size={12} />
+              已忽略
+            </span>
+          ) : (
+            <span {...marks(S.card)} className="badge pd-empty-badge">
+              已检测 0 条
+            </span>
+          )}
+        </div>
+        {ignored && ignoreReason ? <p className="ignore-reason">忽略原因：{ignoreReason}</p> : null}
+        {ignored ? null : (
+          <>
+            <div {...marks(S.card)} className="tags">
+              <span {...marks(S.card)} className="tag">
+                未检测到标准产品详情页
+              </span>
+              <span {...marks(S.card)} className="tag">
+                {productMode === 'zero-bound' ? '设计器仍绑定产品管理页面' : '未绑定标准产品管理页面'}
+              </span>
+            </div>
+            <div {...marks(S.card)} className="suggest">
+              <p {...marks(S.card)}>
+                <b {...marks(S.card)}>处理建议：</b>
+                未检测到标准「产品管理」详情页。若使用自定义低代码应用承载，或本站无独立产品详情页，可点击「忽略」并填写原因放行；若尚未录入产品，请先在产品管理后台发布后重新检测。
+              </p>
+            </div>
+          </>
+        )}
+        <div {...marks(S.card)} className="foot">
+          {ignored ? (
+            <button {...marks(S.card)} type="button" className="restore" onClick={onRestore}>
+              恢复处理
+            </button>
+          ) : (
+            <button {...marks(S.card)} type="button" className="btn" onClick={onIgnore}>
+              忽略
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -1126,7 +1201,7 @@ function VariantList({ variants, proposal, listKey, skipped, moreOpen, placeOpen
   )
 }
 
-function OptimizeCard({ item, state, skipped, ignoreReason, onSkip, onHandle, onIgnore, onAct, onToast, onOpenFaq }) {
+function OptimizeCard({ item, state, skipped, ignoreReason, onSkip, onHandle, onIgnore, onAct, onToast, onOpenFaq, faqCategories = [], faqCategoryId = '', onFaqCategoryChange }) {
   const [explainOpen, setExplainOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
   const [content, setContent] = useState('')
@@ -1145,6 +1220,9 @@ function OptimizeCard({ item, state, skipped, ignoreReason, onSkip, onHandle, on
   const hit = BRAND_HITS[item.id]
   const skipKeys = replaceKeys(hit, item.id)
   const allSkipped = skipKeys.length > 0 && skipKeys.every((key) => skipped[key])
+  const showFaqCategory = item.id === 'readable-faq' && !item.faqJump
+  const faqNoCategory = showFaqCategory && faqCategories.length === 0
+  const actionDisabled = allSkipped || faqNoCategory
   const done = state === 'done'
   const ignored = state === 'ignored'
   const running = runStep !== null
@@ -1202,7 +1280,7 @@ function OptimizeCard({ item, state, skipped, ignoreReason, onSkip, onHandle, on
   }
 
   function handleAction() {
-    if (allSkipped) return
+    if (actionDisabled) return
     if (item.faqJump) {
       onOpenFaq?.()
       return
@@ -1264,13 +1342,34 @@ function OptimizeCard({ item, state, skipped, ignoreReason, onSkip, onHandle, on
           </p>
         ) : (
           <>
-            {item.tags.length && !hit ? (
+            {(item.tags.length && !hit) || (showFaqCategory && !running && !ignored) ? (
               <div {...marks(S.card)} className="tags">
                 {item.tags.map((tag) => (
                   <span {...marks(S.card)} key={tag} className="tag">
                     {tag}
                   </span>
                 ))}
+                {showFaqCategory && !running && !ignored ? (
+                  <span className="faq-cat-inline">
+                    <label htmlFor={`faq-cat-${item.id}`}>发布至分类：</label>
+                    <select
+                      id={`faq-cat-${item.id}`}
+                      className="faq-cat-select"
+                      value={faqCategoryId}
+                      onChange={(event) => onFaqCategoryChange?.(event.target.value)}
+                    >
+                      {faqCategories.length > 0 ? (
+                        faqCategories.map((cat) => (
+                          <option key={cat.id} value={cat.id}>
+                            {cat.name}
+                          </option>
+                        ))
+                      ) : (
+                        <option value="">暂无分类</option>
+                      )}
+                    </select>
+                  </span>
+                ) : null}
               </div>
             ) : null}
             {ignored ? null : (
@@ -1411,7 +1510,7 @@ function OptimizeCard({ item, state, skipped, ignoreReason, onSkip, onHandle, on
               ) : null
             ) : (
               <>
-                <button {...marks(S.card)} type="button" className="btn primary" disabled={allSkipped} onClick={handleAction}>
+                <button {...marks(S.card)} type="button" className="btn primary" disabled={actionDisabled} onClick={handleAction}>
                   <AiIcon scopes={[S.card]} name={item.action.icon} size={14} /> {formOpen ? '收起' : item.action.text}
                 </button>
                 <button {...marks(S.card)} type="button" className="btn" onClick={() => (onIgnore ? onIgnore(item) : onHandle(item, 'ignore'))}>
@@ -1505,7 +1604,7 @@ function SectionScan({ steps, step, percent }) {
   )
 }
 
-function OptimizeSection({ section, handled, skipped, ignoreReasons, detecting, detected, phase, open, onToggle, onSkip, onHandle, onIgnore, onAct, onToast, faqs, faqNote, onOpenFaq, onProductIgnored, onProductSettled, edition = 'phase3' }) {
+function OptimizeSection({ section, handled, skipped, ignoreReasons, detecting, detected, phase, open, onToggle, onSkip, onHandle, onIgnore, onAct, onToast, faqs, faqNote, faqCategories, faqCategoryId, onFaqCategoryChange, onOpenFaq, onProductIgnored, onProductSettled, productMode = 'normal', edition = 'phase3' }) {
   const [introOpen, setIntroOpen] = useState(false)
   const publishedShort = planFaqGenerate(faqs, 'ready').published < 20
   const visibleItems = section.items
@@ -1624,17 +1723,29 @@ function OptimizeSection({ section, handled, skipped, ignoreReasons, detecting, 
           <div {...marks(S.opt)} className="opt-list">
             {visibleItems.map((item) =>
               item.id === 'readable-product' ? (
-                <ProductDetailGap
-                  key={item.id}
-                  anchorId={`opt-item-${item.id}`}
-                  detecting={detecting}
-                  edition={edition}
-                  onResolved={() => onHandle(item, 'agree')}
-                  onProductIgnored={onProductIgnored}
-                  onSettled={onProductSettled}
-                />
+                productMode === 'normal' ? (
+                  <ProductDetailGap
+                    key={item.id}
+                    anchorId={`opt-item-${item.id}`}
+                    detecting={detecting}
+                    edition={edition}
+                    onResolved={() => onHandle(item, 'agree')}
+                    onProductIgnored={onProductIgnored}
+                    onSettled={onProductSettled}
+                  />
+                ) : (
+                  <ProductEmptyCard
+                    key={item.id}
+                    item={item}
+                    state={handled[item.id]}
+                    ignoreReason={ignoreReasons?.[item.id]}
+                    productMode={productMode}
+                    onIgnore={() => (onIgnore ? onIgnore(item) : onHandle(item, 'ignore'))}
+                    onRestore={() => onHandle(item, 'restore')}
+                  />
+                )
               ) : (
-                <OptimizeCard key={item.id} item={presentFaqItem(item, faqs, faqNote)} state={item.id === 'readable-faq' && !publishedShort ? 'done' : handled[item.id]} ignoreReason={ignoreReasons?.[item.id]} skipped={skipped} onSkip={onSkip} onHandle={onHandle} onIgnore={onIgnore} onAct={onAct} onToast={onToast} onOpenFaq={onOpenFaq} />
+                <OptimizeCard key={item.id} item={presentFaqItem(item, faqs, faqNote)} state={item.id === 'readable-faq' && !publishedShort ? 'done' : handled[item.id]} ignoreReason={ignoreReasons?.[item.id]} skipped={skipped} onSkip={onSkip} onHandle={onHandle} onIgnore={onIgnore} onAct={onAct} onToast={onToast} onOpenFaq={onOpenFaq} faqCategories={faqCategories} faqCategoryId={faqCategoryId} onFaqCategoryChange={onFaqCategoryChange} />
               ),
             )}
           </div>
@@ -1829,6 +1940,8 @@ export function ContentOptimizeBoard() {
   const [skipped, setSkipped] = useState({})
   const [toast, setToast] = useState(null)
   const [faqs, setFaqs] = useState(() => getFaqs())
+  const faqCategories = useMemo(() => getFaqCategories(), [])
+  const [faqCategoryId, setFaqCategoryId] = useState(() => faqCategories[0]?.id || '')
   const [faqNote, setFaqNote] = useState('')
   const toastTimer = useRef(0)
 
@@ -1858,8 +1971,9 @@ export function ContentOptimizeBoard() {
 
   function handleOptimize(item, action) {
     if (action === 'agree' && item.id === 'readable-faq') {
-      generateFaqs('ready')
-      setFaqNote('FAQ 已自动补充并上线到数字门户常见问题应用')
+      const targetCategory = resolveFaqCategory(faqCategoryId)
+      generateFaqs('ready', targetCategory.id)
+      setFaqNote(`FAQ 已自动补充并发布至「${targetCategory.name}」`)
     }
     if (action === 'agree' && !item.action.ignorable && !item.action.form) {
       showToast('info', '该入口即将开放')
@@ -1906,6 +2020,9 @@ export function ContentOptimizeBoard() {
           onToast={showToast}
           faqs={faqs}
           faqNote={faqNote}
+          faqCategories={faqCategories}
+          faqCategoryId={faqCategoryId}
+          onFaqCategoryChange={setFaqCategoryId}
           onOpenFaq={() => {
             window.dispatchEvent(new CustomEvent('growth-open-portal-content', { detail: { content: '常见问题' } }))
           }}
@@ -1964,6 +2081,8 @@ export default function AIReady({ focusKey, focusStamp }) {
   const [toast, setToast] = useState(null)
   const [regenerating, setRegenerating] = useState('')
   const [faqs, setFaqs] = useState(() => getFaqs())
+  const faqCategories = useMemo(() => getFaqCategories(), [])
+  const [faqCategoryId, setFaqCategoryId] = useState(() => faqCategories[0]?.id || '')
   const [faqNote, setFaqNote] = useState('')
   const [seeScanning, setSeeScanning] = useState(false)
   const [ignoreAsk, setIgnoreAsk] = useState(null)
@@ -1974,6 +2093,7 @@ export default function AIReady({ focusKey, focusStamp }) {
   const [ignoreReasons, setIgnoreReasons] = useState({})
   const [certPublished, setCertPublished] = useState(0)
   const [certPagesRemoved, setCertPagesRemoved] = useState(false)
+  const [productMode, setProductMode] = useState('normal')
   const [emptyBlock, setEmptyBlock] = useState(null)
   const [contentChanges, setContentChanges] = useState({})
   const checkRef = useRef(null)
@@ -1986,9 +2106,31 @@ export default function AIReady({ focusKey, focusStamp }) {
   const faqBase = useRef(faqSignature(getFaqs()))
 
   function gateBlock(item) {
-    if (item?.id !== 'trust-cert') return null
-    if (certPublished > 0 || certPagesRemoved) return null
-    return { appName: '荣誉资质', pages: CERT_EMPTY_PAGES }
+    if (item?.id === 'trust-cert') {
+      if (certPublished > 0 || certPagesRemoved) return null
+      return { appName: '荣誉资质', pages: CERT_EMPTY_PAGES }
+    }
+    if (item?.id === 'readable-product' && productMode === 'zero-bound') {
+      return { appName: '产品管理', pages: PRODUCT_EMPTY_PAGES }
+    }
+    return null
+  }
+
+  function switchProductMode(next) {
+    setProductMode(next)
+    setOpenGroup('readable')
+    setHandled((current) => {
+      if (!current['readable-product']) return current
+      const copy = { ...current }
+      delete copy['readable-product']
+      return copy
+    })
+    setIgnoreReasons((current) => {
+      if (!current['readable-product']) return current
+      const copy = { ...current }
+      delete copy['readable-product']
+      return copy
+    })
   }
 
   function markContentChange(id) {
@@ -2059,8 +2201,9 @@ export default function AIReady({ focusKey, focusStamp }) {
 
   function handleOptimize(item, action) {
     if (action === 'agree' && item.id === 'readable-faq') {
-      generateFaqs('ready')
-      setFaqNote('FAQ 已自动补充并上线到数字门户常见问题应用')
+      const targetCategory = resolveFaqCategory(faqCategoryId)
+      generateFaqs('ready', targetCategory.id)
+      setFaqNote(`FAQ 已自动补充并发布至「${targetCategory.name}」`)
     }
     if (action === 'agree' && !item.action.ignorable && !item.action.form) {
       showToast('info', '该入口即将开放')
@@ -2224,8 +2367,9 @@ export default function AIReady({ focusKey, focusStamp }) {
       setEmptyBlock(block)
       return
     }
-    setIgnoreType('keep')
-    setIgnoreNote('')
+    const isProductZero = item?.id === 'readable-product'
+    setIgnoreType(isProductZero ? 'other' : 'keep')
+    setIgnoreNote(isProductZero ? '本网站已使用自定义应用承载' : '')
     setIgnoreError(false)
     setIgnoreAsk(item)
   }
@@ -2342,6 +2486,8 @@ export default function AIReady({ focusKey, focusStamp }) {
           pagesRemoved={certPagesRemoved}
           onPublished={setCertPublished}
           onTogglePages={() => setCertPagesRemoved((current) => !current)}
+          productMode={productMode}
+          onProductMode={switchProductMode}
         />
         {sections.map((section) => (
           <OptimizeSection
@@ -2365,6 +2511,10 @@ export default function AIReady({ focusKey, focusStamp }) {
             onToast={showToast}
             faqs={faqs}
             faqNote={faqNote}
+            faqCategories={faqCategories}
+            faqCategoryId={faqCategoryId}
+            onFaqCategoryChange={setFaqCategoryId}
+            productMode={productMode}
             edition={edition}
             onOpenFaq={() => {
               window.dispatchEvent(new CustomEvent('growth-open-portal-content', { detail: { content: '常见问题' } }))

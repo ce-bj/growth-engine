@@ -1,18 +1,15 @@
 /**
- * 独立产品详情内容智能体能力（ProductDetail_Skill · 演示引擎）
- * 对齐测试环境 image_content_generation + product_publish 技能逻辑及二期 PRD 规则：
- * 1. 自动识别产品所属行业并匹配行业规范（15 板块 + 7 类回退），表单无需手选行业；
- * 2. 同时生成/优化产品名称（新建态按 sukld SEO 规则生成，优化态保持原标题不变）、summary（80~120 字）与详情 HTML 富文本；
- * 3. 前置敏感资料（规格参数、商务与交付、特殊品类成分与禁忌）有据直写，缺失时按策略二选一（留白待补 / 先写通用），绝不编造可核验事实；
- * 4. 强制保留原正文所有 <img>（优化态）或融入上传实拍图/参数表图（新建态），禁止裸 <img>；
- * 5. AI Ready 透传场景下，严格保留所有「合格」模块原内容与小标题不变；
- * 6. 接入 L2 网站画像档案 6 项 + 目标关键词 + 可选 L4 外部联网结构与 FAQ + 语言一致性约束；
- * 7. 整稿对话微调（承接最新手改文本，不丢原图）+ 预览态标记剥离与占位符校验拦截。
+ * 独立产品详情内容智能体能力（ProductDetail_Skill · v2.1 本地演示引擎）
+ * 对齐《AI 产品详情内容生成与优化 · 二期迭代 PRD v2.1》：
+ * 1. L1 单向全量读取编辑页结构化字段（型号/SKU/重量/体积/交货期/附件/参数/MOQ/阶梯价/主图）与原正文图片；
+ * 2. 取消正文占位符（零【请补充：XX】），采用「严谨事实（无依据敏感板块跳过）/ 先写通用（仍禁编硬数据）」；
+ * 3. 保留生产 200 行业大表参考，按资料丰度动态合并精简（宁短勿水），L2 知识画像按产品工况相关性裁剪；
+ * 4. Skill 植入 B2B 选型指南与适用/不适用边界，以及选型导向 FAQ；
+ * 5. 多模态看图按角色编排原图/上传图/主图（原图 100% 强制保留），编辑页附件非空时自动挂载资料提示块；
+ * 6. 方案 1 多产品资料自动拆条单选 + 方案 B 同轮返回动态微调建议芯片（随版本刷新，整稿微调）。
  */
 
-import { SAMPLE_PRODUCT_IMAGES } from "./productStore";
-
-const PLACEHOLDER_REGEX = /【请补充：[^】]+】|\[Please provide:[^\]]+\]/g;
+import { SAMPLE_PRODUCT_IMAGES, collectStructuredProductFields } from "./productStore";
 
 export const INDUSTRY_OPTIONS = [
   "紧固件",
@@ -59,6 +56,7 @@ export const PRODUCT_DEMO_PRESETS = [
   {
     id: "full",
     label: "完整示例",
+    tab: "detail",
     form: {
       rawMaterial:
         "弹性座封闸阀 DN100（型号 RVHX-100），球墨铸铁 QT450-10 阀体，EPDM 橡胶全包覆闸板，公称压力 PN16，适用温度 0-80℃，连接标准 GB/T 17241.6，执行标准 GB/T 24924。特点是平底流道不积杂、弹性软密封零泄漏、内外环氧树脂静电喷涂防锈。适用于市政给排水管网、二次供水泵房及消防管线。质保 24 个月，48 小时响应，出口木箱防潮包装，常规型号 3 个工作日内发货。",
@@ -71,11 +69,9 @@ export const PRODUCT_DEMO_PRESETS = [
       serviceAndDelivery:
         "质保 24 个月，提供 48 小时技术响应与选型指导；标准出口防潮木箱包装，常规现货 3 个工作日内发运。",
       specialCompliance: "",
-      keywords: "弹性座封闸阀 DN100, 软密封闸阀, 市政供水阀门",
-      strategy: "honest_placeholder",
+      strategy: "strict_fact",
       language: "zh",
       enableWebSearch: false,
-      autoMatchPhoto: false,
       images: [
         {
           id: "demo-valve-1",
@@ -90,19 +86,46 @@ export const PRODUCT_DEMO_PRESETS = [
   {
     id: "minimal",
     label: "极简示例",
+    tab: "simple",
     form: {
-      rawMaterial: "",
-      productName: "304不锈钢六角法兰螺栓 M10×40",
+      rawMaterial:
+        "304不锈钢六角法兰螺栓 M10×40，一体带垫防松齿面设计，冷镦成形，用于户外光伏支架、钢结构连接与潮湿环境机械装配，支持按图纸非标定制。",
+      productName: "",
       categoryName: "紧固件 > 螺栓",
       specs: "",
       highlightsAndScenes: "",
       serviceAndDelivery: "",
       specialCompliance: "",
-      keywords: "",
-      strategy: "honest_placeholder",
+      strategy: "strict_fact",
       language: "zh",
       enableWebSearch: false,
-      autoMatchPhoto: false,
+      images: [],
+    },
+  },
+  {
+    id: "multi",
+    label: "多产品示例",
+    tab: "simple",
+    form: {
+      rawMaterial: [
+        "产品1：304不锈钢外六角螺栓 M10×40",
+        "材质：304奥氏体不锈钢，执行标准 GB/T 5783 / DIN 933，全牙冷镦成形，中性盐雾试验 ≥ 96h。核心卖点是防锈耐腐蚀、螺纹咬合顺畅，适用于光伏支架、户外护栏与潮湿厂房钢结构固定。包装为内盒 200 件、外箱 1000 件，现货 48 小时内发运。",
+        "",
+        "产品2：弹性座封闸阀 DN100（RVHX-100）",
+        "公称通径 DN100，公称压力 PN16，球墨铸铁 QT450-10 阀体，EPDM 全包覆弹性闸板，适用温度 0-80℃。平底流道防淤积、启闭扭矩小，适用于市政给排水管网及二次供水泵房。质保 24 个月，木箱防潮发运。",
+        "",
+        "产品3：高强度尼龙锁紧螺母 M12",
+        "材质 8 级碳钢 + 尼龙防松嵌件，表面环保蓝白镀锌，耐振动防松脱，常用于工程机械底盘、振动筛及自动化设备机架连接，常规现货 3 个工作日内发货。",
+      ].join("\n"),
+      productName: "",
+      categoryName: "紧固件 > 螺栓",
+      specs: "",
+      highlightsAndScenes: "",
+      serviceAndDelivery: "",
+      specialCompliance: "",
+      strategy: "strict_fact",
+      language: "zh",
+      enableWebSearch: false,
       images: [],
     },
   },
@@ -116,7 +139,7 @@ function escapeHtml(text) {
     .replace(/"/g, "&quot;");
 }
 
-/** 自动识别产品所属行业规范（对齐测试环境 query_releated_industry + 7 类回退逻辑） */
+/** 自动识别产品所属行业规范（对齐生产 200 行业大表 + 7 大类回退） */
 export function inferIndustryFromProduct({
   productName = "",
   categoryName = "",
@@ -136,7 +159,64 @@ export function inferIndustryFromProduct({
   return "通用工业品";
 }
 
-/** 从原始资料（规格书/聊天文本/产品简介）中提取结构化表单字段 */
+/** 方案 1：本地多产品资料识别与拆条（检测到 ≥ 2 个独立产品时返回候选列表） */
+export function detectMultiProducts(rawText = "") {
+  const text = String(rawText || "").trim();
+  if (text.length < 40) return { isMultiProduct: false, products: [] };
+
+  let chunks = [];
+  const numbered = text.split(/(?=^(?:产品|型号|品名|商品|款)\s*[一二三四五六七八九十\d]+\s*[：:、.．\s])/m)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 16);
+
+  if (numbered.length >= 2) {
+    chunks = numbered;
+  } else {
+    const bulletSplit = text.split(/(?=^(?:\d+[.、)）]|【[^】]{2,24}】)\s*)/m)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 20);
+    if (bulletSplit.length >= 2 && bulletSplit.every((b) => /[规格|型号|材质|压力|功率|螺栓|螺母|阀|泵|机|设备|适用|包装|现货]/.test(b))) {
+      chunks = bulletSplit;
+    } else {
+      const paraSplit = text.split(/\n{2,}/).map((s) => s.trim()).filter((s) => s.length >= 24);
+      if (paraSplit.length >= 2) {
+        const distinctNames = new Set(
+          paraSplit.map((p) => p.split(/[\n，,。：:]/)[0].replace(/^(?:产品|型号|品名)\s*[\d一二三四五六七八九十]*\s*/, "").trim().slice(0, 14)),
+        );
+        if (distinctNames.size >= 2) chunks = paraSplit;
+      }
+    }
+  }
+
+  if (chunks.length < 2) {
+    return { isMultiProduct: false, products: [] };
+  }
+
+  const products = chunks.slice(0, 10).map((slice, idx) => {
+    const firstLine = slice.split(/\n/)[0].trim();
+    const cleanedTitle = firstLine
+      .replace(/^(?:产品|型号|品名|商品|款)\s*[一二三四五六七八九十\d]+\s*[：:、.．\s]*/i, "")
+      .replace(/^\d+[.、)）]\s*/, "")
+      .split(/[，,。；;]/)[0]
+      .trim()
+      .slice(0, 30);
+    const bodyRest = slice.replace(firstLine, "").replace(/\s+/g, " ").trim();
+    const brief = (bodyRest || slice.replace(/\s+/g, " ")).slice(0, 62);
+    const hasSpecs = /(?:DN\d+|PN\d+|M\d+|GB\/T|DIN|ISO|\d+\s*(?:mm|kg|kW|MPa|℃|小时|h|个月|台|件|套))/i.test(slice);
+    return {
+      id: `mp-${idx + 1}`,
+      title: cleanedTitle || `候选产品 ${idx + 1}`,
+      brief: brief.length >= 60 ? `${brief}…` : brief,
+      hasSpecs,
+      rawSlice: slice,
+    };
+  });
+
+  products.sort((a, b) => Number(b.hasSpecs) - Number(a.hasSpecs) || b.rawSlice.length - a.rawSlice.length);
+  return { isMultiProduct: true, products };
+}
+
+/** 从单产品原始资料中提取结构化表单字段（原文未出现字段留空不猜填） */
 export function extractProductFields(rawText = "") {
   const text = String(rawText || "").trim();
   if (!text) return {};
@@ -146,29 +226,30 @@ export function extractProductFields(rawText = "") {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  // 1. 提取产品名称（首句产品核心词，去掉型号后的长尾参数）
   let productName = "";
   const firstSentence = sentences[0] || "";
-  const nameBeforeComma = firstSentence.split(/[，,：:]/)[0].trim();
+  const nameBeforeComma = firstSentence
+    .replace(/^(?:产品|型号|品名|商品|款)\s*[一二三四五六七八九十\d]*\s*[：:、.．\s]*/i, "")
+    .split(/[，,：:]/)[0]
+    .trim();
   if (nameBeforeComma && nameBeforeComma.length <= 36) {
     productName = nameBeforeComma.replace(/^产品名称\s*/, "").trim();
   }
 
-  // 2. 自动匹配站点产品分类
-  let categoryName = "产品中心";
+  let categoryName = "";
   if (/螺栓|锚栓|螺钉/.test(text)) categoryName = "紧固件 > 螺栓";
   else if (/螺母|垫圈/.test(text)) categoryName = "紧固件 > 螺母";
   else if (/搅拌|饲料|养殖/.test(text)) categoryName = "产品中心 > 饲料机械";
   else if (/轮胎/.test(text)) categoryName = "产品中心 > 农机轮胎";
+  else if (/闸阀|球阀|阀门|水泵/.test(text)) categoryName = "产品中心";
 
-  // 3. 提取规格参数线索
   const specLines = [];
   const specPatterns = [
     /(?:公称通径|通径|口径|规格|型号)[：:\s]*([A-Za-z0-9\-×xX*./（）()℃～~ ]{2,28})/g,
     /(?:公称压力|工作压力|压力等级)[：:\s]*([A-Za-z0-9.\-（）()MPaPa ]{2,24})/g,
     /(?:阀体材质|主体材质|材质|材料)[：:\s]*([^\n，,。；;]{2,24})/g,
     /(?:密封形式|表面处理|防腐工艺|强度等级)[：:\s]*([^\n，,。；;]{2,24})/g,
-    /(?:适用温度|工作温度|额定功率|电源|电压|重量|尺寸)[：:\s]*([^\n，,。；;]{2,24})/g,
+    /(?:适用温度|工作温度|额定功率|电源|电压|重量|尺寸|盐雾)[：:\s]*([^\n，,。；;]{2,24})/g,
     /(?:执行标准|连接标准|标准)[：:\s]*([A-Za-z0-9/\-.\s]{3,28})/g,
   ];
   const seenSpec = new Set();
@@ -184,24 +265,19 @@ export function extractProductFields(rawText = "") {
     }
   });
 
-  // 4. 提取卖点与应用场景
   const sceneAndAdv = sentences.filter((s) =>
-    /优势|特点|卖点|密封|耐腐蚀|高强度|适用|用于|场景|管网|工程|设备|车间|工厂|泵房/.test(s),
+    /优势|特点|卖点|密封|耐腐蚀|高强度|防松|适用|用于|场景|管网|工程|车间|工厂|泵房|支架/.test(s),
   );
-
-  // 5. 提取商务与交付
   const deliveryLines = sentences.filter((s) =>
-    /质保|保修|售后|响应|包装|木箱|纸箱|发货|交期|起订|物流|运费|现货/.test(s),
+    /质保|保修|售后|响应|包装|木箱|纸箱|发货|发运|交期|起订|物流|现货/.test(s),
   );
-
-  // 6. 提取特殊品类（食品/医药成分与禁忌）
   const specialLines = sentences.filter((s) =>
-    /成分|配料|营养|禁忌|适用人群|过敏|不适宜|储存|保质期/.test(s),
+    /成分|配料|营养|禁忌|适用人群|过敏|不适宜|储存|保质期|认证|定制/.test(s),
   );
 
   return {
     ...(productName ? { productName } : {}),
-    categoryName,
+    ...(categoryName ? { categoryName } : {}),
     ...(specLines.length ? { specs: specLines.join("\n") } : {}),
     ...(sceneAndAdv.length ? { highlightsAndScenes: sceneAndAdv.slice(0, 3).join("；") } : {}),
     ...(deliveryLines.length ? { serviceAndDelivery: deliveryLines.slice(0, 2).join("；") } : {}),
@@ -209,7 +285,6 @@ export function extractProductFields(rawText = "") {
   };
 }
 
-/** 检测输入主语言（用于语言一致性约束） */
 export function detectPrimaryLanguage(productName = "", existingHtml = "", explicitLang = "auto") {
   if (explicitLang === "en") return "en";
   if (explicitLang === "zh") return "zh";
@@ -220,7 +295,7 @@ export function detectPrimaryLanguage(productName = "", existingHtml = "", expli
   return "zh";
 }
 
-/** 从原正文 HTML 中提取全部 <img>（含外层 figcaption，保证强制保留不丢图） */
+/** 从原正文 HTML 中提取全部 <img>（100% 强制保留不丢图） */
 export function extractExistingImages(html = "") {
   if (!html || typeof DOMParser === "undefined") return [];
   try {
@@ -244,7 +319,24 @@ export function extractExistingImages(html = "") {
   }
 }
 
-/** 从原正文提取已有合格区块，用于 AI Ready 透传时“原样保留不变” */
+/** 模拟多模态视觉判图角色：将图片精准分插到规格 / 性能 / 场景 / 概述章节 */
+function classifyImageRole(caption = "", alt = "", index = 0) {
+  const txt = `${caption} ${alt}`;
+  if (/尺寸|规格|参数|铭牌|剖面|套管/.test(txt)) return "spec";
+  if (/细节|齿面|工艺|密封|阀体|螺纹/.test(txt)) return "perf";
+  if (/场景|现场|车间|工地|安装|应用/.test(txt)) return "scene";
+  return index === 0 ? "overview" : "scene";
+}
+
+function renderFigureHtml(src, alt, caption) {
+  return `
+<figure style="margin:14px 0;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;">
+  <img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" style="max-width:100%;max-height:280px;object-fit:contain;border-radius:4px;display:block;margin:0 auto;" />
+  <figcaption style="font-size:12px;color:#475569;margin-top:8px;text-align:center;">${escapeHtml(caption)}</figcaption>
+</figure>
+  `.trim();
+}
+
 function extractExistingSections(html = "") {
   if (!html || typeof DOMParser === "undefined") return [];
   try {
@@ -274,111 +366,28 @@ function matchQualifiedSectionHtml(existingSections, moduleName) {
     常见问题: ["常见", "FAQ", "问答"],
   };
   const keywords = aliases[moduleName] || [moduleName];
-  return existingSections.find((sec) =>
-    keywords.some((kw) => sec.heading.includes(kw)),
-  )?.html || null;
+  return existingSections.find((sec) => keywords.some((kw) => sec.heading.includes(kw)))?.html || null;
 }
 
-/** 生成带有预览高亮标记的占位符节点 */
-export function makePlaceholderSpan(label, lang = "zh") {
-  const text = lang === "en" ? `[Please provide: ${label}]` : `【请补充：${label}】`;
-  const tip = lang === "en" ? "Click to fill real data" : "点击直接填写参数";
-  return `<span class="pdp-placeholder-chip" data-pdp-placeholder="1" data-placeholder-label="${escapeHtml(label)}" contenteditable="false" title="${tip}">${escapeHtml(text)}</span>`;
-}
-
-/** 统计当前 HTML 与摘要中仍未填写的占位符数量 */
-export function countPlaceholders(html = "", summary = "") {
-  let count = 0;
-  if (typeof DOMParser !== "undefined" && html) {
-    try {
-      const doc = new DOMParser().parseFromString(html, "text/html");
-      const chips = doc.querySelectorAll("[data-pdp-placeholder='1'], .pdp-placeholder-chip");
-      count += chips.length;
-      chips.forEach((node) => node.remove());
-      const restText = doc.body.textContent || "";
-      const rawMatches = restText.match(PLACEHOLDER_REGEX);
-      if (rawMatches) count += rawMatches.length;
-    } catch {
-      const matches = html.match(PLACEHOLDER_REGEX);
-      count += matches ? matches.length : 0;
-    }
-  }
-  const summaryMatches = String(summary || "").match(PLACEHOLDER_REGEX);
-  if (summaryMatches) count += summaryMatches.length;
-  return count;
-}
-
-/**
- * 回填/发布前防呆清洗：
- * 1. 彻底剥离所有预览期标记与高亮样式（黄色背景、合格保留角标、定位属性）；
- * 2. 若 stripUnfilledPlaceholders=true，自动剔除含未填占位符的表格行 / 列表项 / 占位块，绝不带入线上 HTML。
- */
-export function stripPreviewMarkup(html = "", summary = "", { stripUnfilledPlaceholders = false } = {}) {
-  let cleanSummary = String(summary || "").trim();
-  if (stripUnfilledPlaceholders) {
-    cleanSummary = cleanSummary.replace(PLACEHOLDER_REGEX, "").replace(/\s{2,}/g, " ").trim();
-  }
-
+/** 回填/发布前清洗：剥离预览期标记与不安全标签（本期已取消正文占位符） */
+export function stripPreviewMarkup(html = "", summary = "") {
+  const cleanSummary = String(summary || "").trim();
   if (!html || typeof DOMParser === "undefined") {
     return { html, summary: cleanSummary };
   }
-
   const doc = new DOMParser().parseFromString(html, "text/html");
-
   doc.querySelectorAll("[data-pdp-preview-only='1']").forEach((el) => el.remove());
   doc.querySelectorAll("[data-pdp-kept-module]").forEach((el) => {
     el.removeAttribute("data-pdp-kept-module");
     el.classList.remove("pdp-kept-section");
   });
-
-  if (stripUnfilledPlaceholders) {
-    doc.querySelectorAll("[data-pdp-placeholder='1'], .pdp-placeholder-chip").forEach((chip) => {
-      const tr = chip.closest("tr");
-      const li = chip.closest("li");
-      const box = chip.closest("[data-pdp-placeholder-block='1']");
-      if (box) box.remove();
-      else if (tr) tr.remove();
-      else if (li) li.remove();
-      else chip.remove();
-    });
-
-    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-    const toClean = [];
-    while (walker.nextNode()) {
-      if (PLACEHOLDER_REGEX.test(walker.currentNode.nodeValue || "")) {
-        toClean.push(walker.currentNode);
-      }
-      PLACEHOLDER_REGEX.lastIndex = 0;
-    }
-    toClean.forEach((textNode) => {
-      const parentTr = textNode.parentElement?.closest("tr");
-      const parentLi = textNode.parentElement?.closest("li");
-      if (parentTr) parentTr.remove();
-      else if (parentLi) parentLi.remove();
-      else {
-        textNode.nodeValue = (textNode.nodeValue || "").replace(PLACEHOLDER_REGEX, "").trim();
-      }
-    });
-
-    doc.querySelectorAll("table").forEach((table) => {
-      const rows = table.querySelectorAll("tbody tr");
-      if (rows.length === 0) table.remove();
-    });
-  } else {
-    doc.querySelectorAll("[data-pdp-placeholder='1'], .pdp-placeholder-chip").forEach((chip) => {
-      chip.replaceWith(doc.createTextNode(chip.textContent || ""));
-    });
-  }
-
   doc.querySelectorAll("script, iframe, object").forEach((el) => el.remove());
-
   return {
     html: doc.body.innerHTML.trim(),
     summary: cleanSummary,
   };
 }
 
-/** 将提取的规格文本解析成 key-value 行（支持“键：值”或“键 值”） */
 function parseFactPairs(rawText = "") {
   const lines = String(rawText)
     .split(/[\n；;]+/)
@@ -409,11 +418,12 @@ function parseFactPairs(rawText = "") {
   return pairs;
 }
 
-/** 按产品特征推演规格表行 */
+/** 组装规格表行（单向吸收编辑页结构化字段 + 原表格 + 补充文本，绝不生成占位符） */
 function buildSpecRows({
   productName,
   industryName,
   existingHtml,
+  structuredFields = [],
   specs = "",
   extraText = "",
   uploadedText = "",
@@ -453,129 +463,120 @@ function buildSpecRows({
   const rows = [];
   const seen = new Set();
   const pushRow = (k, v) => {
-    if (seen.has(k)) return;
-    seen.add(k);
-    rows.push([k, v]);
+    const cleanKey = String(k || "").trim();
+    const cleanVal = String(v || "").trim();
+    if (!cleanKey || !cleanVal || seen.has(cleanKey)) return;
+    seen.add(cleanKey);
+    rows.push([cleanKey, cleanVal]);
   };
 
+  // 1. 优先吸收编辑页结构化字段（排除交货期/MOQ/价格等商务字段，放入商务模块）
+  structuredFields.forEach((f) => {
+    if (/交货期|起订量|阶梯参考价/.test(f.key)) return;
+    pushRow(f.key, f.value);
+  });
+  // 2. 保留原正文规格表真实数值行
   existingRows.forEach(([k, v]) => pushRow(k, v));
+  // 3. 吸收弹窗补充或表单规格文本
   parsed.forEach(([k, v]) => pushRow(k, v));
 
-  // 如果客户在规格框输入了自由文本但没带冒号，原样保留为一条可核验参数说明
   if (rows.length === 0 && specs.trim()) {
-    pushRow(lang === "en" ? "Product Specifications" : "核心规格说明", escapeHtml(specs.trim()));
+    pushRow(lang === "en" ? "Core Specifications" : "核心规格说明", specs.trim());
   }
 
-  const isFastener = /螺栓|螺母|垫圈|锚栓|紧固/.test(productName) || industryName === "紧固件";
-  const isValve = /阀|泵/.test(productName) || industryName === "阀门与流体控制";
-  const isMixer = /搅拌/.test(productName) || industryName === "饲料加工机械";
-
-  const missingDims =
-    lang === "en"
-      ? [
-          ["Model / Dimensions", "Standard dimensions available; custom engineering supported upon drawing review"],
-          ["Material & Grade", "Industrial-grade material configured according to operating environment"],
-          ["Applicable Standard", "Manufactured in accordance with mainstream industrial standards"],
-        ]
-      : isFastener
-        ? [
-            ["公称规格", "按国标/德标常规螺纹规格适配，支持按图纸非标定制"],
-            ["材质与性能等级", "支持碳钢及不锈钢系列材质选型（按实际工况配置）"],
-            ["表面防腐工艺", "可选镀锌、发黑或达克罗等常规防锈处理"],
-            ["执行标准", "支持 GB / DIN 等常用工业标准件体系"],
-          ]
-        : isValve
-          ? [
-              ["公称通径与压力等级", "支持市政与工业常用通径规格及标准压力等级选型"],
-              ["阀体材质与密封形式", "按介质工况可选球墨铸铁/不锈钢阀体与弹性软密封结构"],
-              ["连接与执行标准", "适配标准法兰连接规范及现行给排水阀门标准"],
-            ]
-          : isMixer
-            ? [
-                ["额定功率与电源", "适配养殖场常规三相工业供电环境"],
-                ["单批次混合均匀度", "满足规模化自动饲喂混合配比要求"],
-                ["主体材质", "接触饲料部位可选耐腐蚀不锈钢或防锈涂层钢板"],
-              ]
-            : [
-                ["核心规格尺寸", "支持标准型号及按项目需求定制尺寸"],
-                ["额定工作性能", "面向工业及工程工况稳定连续运行设计"],
-                ["执行标准与适配接口", "支持常规工业标准接口与主流配套设备对接"],
-              ];
-
-  if (rows.length < 3) {
-    missingDims.forEach(([dim, generalDesc]) => {
-      if (seen.has(dim)) return;
-      if (strategy === "honest_placeholder") {
-        pushRow(dim, makePlaceholderSpan(dim, lang));
-      } else {
-        pushRow(dim, escapeHtml(generalDesc));
-      }
-    });
+  // 策略 B（先写通用）且无真实参数时，仅补通用选型说明，不编造精确数值；策略 A（严谨事实）绝不强凑空行
+  if (rows.length === 0 && strategy === "general_draft") {
+    const isFastener = /螺栓|螺母|垫圈|锚栓|紧固/.test(productName) || industryName === "紧固件";
+    const isValve = /阀|泵/.test(productName) || industryName === "阀门与流体控制";
+    if (isFastener) {
+      pushRow("常规规格体系", "覆盖工业常用公制螺纹规格，支持按图纸非标定制");
+      pushRow("材质与防腐选型", "可按室内/户外工况选配碳钢镀锌、达克罗或不锈钢系列");
+    } else if (isValve) {
+      pushRow("通径与压力选型", "适配市政与工业管网常用通径及标准压力等级");
+      pushRow("阀体与密封选型", "按介质特性选配球墨铸铁/不锈钢阀体与软硬密封结构");
+    } else {
+      pushRow("规格与配置方式", "提供常规标准型号并支持按项目工况图纸定制");
+      pushRow("接口与标准适配", "兼容工业主流配套接口与常规验收规范");
+    }
   }
 
   return rows;
 }
 
-/** 强制保留全部原图，并按需补全/优化 alt 与 figcaption */
-function buildPreservedImagesHtml(existingImages, productName) {
-  if (!existingImages.length) return "";
-  return existingImages
-    .map((img, i) => {
-      const nextAlt = img.altOptimized
-        ? `${productName}结构与实物展示图（图${i + 1}）`
-        : img.originalAlt;
-      const nextCaption = img.originalCaption
-        ? img.originalCaption
-        : `${productName} · 产品细节与结构示意图（已保留原图并补全说明）`;
-      return `
-        <figure style="margin:14px 0;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;">
-          <img src="${escapeHtml(img.src)}" alt="${escapeHtml(nextAlt)}" style="max-width:100%;height:auto;border-radius:4px;display:block;margin:0 auto;" />
-          <figcaption style="font-size:12px;color:#475569;margin-top:8px;text-align:center;">${escapeHtml(nextCaption)}</figcaption>
-        </figure>
-      `.trim();
-    })
-    .join("\n");
+/** 构造 B2B 选型指南与适用/不适用边界（基于已知材质/工艺定性提醒，不编极限数值） */
+function buildSelectionBoundary({ productName, industryName, factText, lang }) {
+  if (lang === "en") {
+    return "Selection & Operating Boundary: Confirm actual load, media corrosion level, and mating dimensions prior to ordering. For coastal, high-humidity, or chemically aggressive environments, consider upgrading material grade or protective coating rather than standard indoor configurations.";
+  }
+  const combined = `${productName} ${factText}`;
+  if (/碳钢|Q235|8\.8|镀锌/.test(combined) && /螺栓|螺母|锚栓|紧固/.test(combined)) {
+    return "选型与适用边界：碳钢及常规环保蓝白镀锌工艺适合室内干燥厂房、常规机械装配及一般钢结构连接；若用于沿海高湿、户外长期淋雨或强酸碱腐蚀环境，建议升级选用达克罗防腐或 304/316 不锈钢规格，混凝土锚固类产品不建议直接用于轻质空心砖或酥松墙体。";
+  }
+  if (/304|316|不锈钢/.test(combined) && /螺栓|螺母|锚栓|紧固/.test(combined)) {
+    return "选型与适用边界：304 不锈钢兼顾耐户外潮湿腐蚀与装配通用性，适合光伏支架、户外设施及常规工业设备；若现场涉及高盐雾海洋气候或含氯介质，建议进一步升级 316 不锈钢并提前核对承载等级。";
+  }
+  if (/闸阀|阀门|EPDM|球墨铸铁/.test(combined) || industryName === "阀门与流体控制") {
+    return "选型与适用边界：弹性软密封闸阀适合清水、给排水及常规中性流体管路的截断控制（全开/全关工况）；不建议长期用于半开状态节流调节，如涉及高温蒸汽、强酸强碱或高磨蚀含砂介质，请改选硬密封或专用耐腐阀型。";
+  }
+  if (/搅拌|饲料/.test(combined) || industryName === "饲料加工机械") {
+    return "选型与适用边界：适合规模化养殖场多通道干粉/颗粒饲料连续配料场景；采购前需核对现场三相供电容量、原料仓通道数及料线接口高度，不建议用于高粘度湿料或强腐蚀化工原料混合。";
+  }
+  return `选型与适用边界：选型前请结合现场负载、介质环境、安装接口尺寸及连续运行时长进行核验；若工况存在高温、高湿、强腐蚀或高频振动，建议提前提供工况参数以确认适配材质与非标配置。`;
 }
 
-/** 新建态：将用户上传图片（实拍/参数表/铭牌）渲染为规范 <figure> */
-function buildUploadedImagesHtml(uploadedImages, productName, lang = "zh") {
-  if (!uploadedImages.length) return "";
-  return uploadedImages
-    .map((img, i) => {
-      const caption =
-        (img.caption || "").trim() ||
-        (lang === "en"
-          ? `${productName} product visual ${i + 1}`
-          : `${productName} · 实拍展示与细节图（图${i + 1}）`);
-      const alt = `${productName} ${caption}`.trim();
-      return `
-        <figure style="margin:14px 0;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;">
-          <img src="${escapeHtml(img.url)}" alt="${escapeHtml(alt)}" style="max-width:100%;max-height:280px;object-fit:contain;border-radius:4px;display:block;margin:0 auto;" />
-          <figcaption style="font-size:12px;color:#475569;margin-top:8px;text-align:center;">${escapeHtml(caption)}</figcaption>
-        </figure>
-      `.trim();
-    })
-    .join("\n");
+/** 方案 B：同轮基于本篇成稿实际内容吐出 2~4 条动态微调芯片（千品千面） */
+export function buildDynamicRefineChips({
+  productName = "",
+  summary = "",
+  html = "",
+  hasDelivery = false,
+  hasAttachments = false,
+  hasSpecTable = false,
+  usedInstructions = [],
+}) {
+  const candidates = [];
+  const deliveryMatch = `${html}`.match(/(\d+\s*(?:小时|工作日|日|天)内发[出货运]|质保\s*\d+\s*个月)/);
+  if (deliveryMatch && !summary.includes(deliveryMatch[1])) {
+    candidates.push(`把「${deliveryMatch[1]}」写进概述`);
+  } else if (hasDelivery) {
+    candidates.push("突出交期与现货优势");
+  }
+
+  if (!/对比/.test(html) && hasSpecTable) {
+    candidates.push("补充选型对比维度");
+  }
+  if (/螺栓|螺母|锚栓/.test(productName)) {
+    candidates.push("突出防腐与防松优势");
+  } else if (/阀/.test(productName)) {
+    candidates.push("强调密封防漏与耐压工况");
+  } else if (/搅拌/.test(productName)) {
+    candidates.push("突出多通道精准配比优势");
+  } else {
+    candidates.push("强化工程应用说服力");
+  }
+
+  if (html.replace(/<[^>]+>/g, "").length > 680) {
+    candidates.push("精简全文保留干货");
+  } else {
+    candidates.push("补充2组采购选型FAQ");
+  }
+
+  if (hasAttachments) {
+    candidates.push("前置规格书与图纸引导");
+  } else {
+    candidates.push("语气更偏工程师专业口吻");
+  }
+
+  const usedSet = new Set(usedInstructions.map((s) => String(s || "").trim()));
+  const filtered = candidates.filter((item) => !usedSet.has(item));
+  const fallbacks = ["精简全文保留干货", "语气更偏工程师专业口吻", "补充选型对比维度", "强化交付与定制说明"];
+  for (const fb of fallbacks) {
+    if (filtered.length >= 4) break;
+    if (!filtered.includes(fb) && !usedSet.has(fb)) filtered.push(fb);
+  }
+  return filtered.slice(0, 4);
 }
 
-/** 步骤 8 可选自动配图（search_photo 演示回退） */
-function pickAutoPhoto(industryName, productName) {
-  if (industryName === "阀门与流体控制" || /阀/.test(productName)) {
-    return { url: VALVE_SAMPLE_PHOTO, caption: `${productName} · 应用结构示意图` };
-  }
-  if (/螺母/.test(productName)) {
-    return { url: SAMPLE_PRODUCT_IMAGES.flangeNutPhoto, caption: `${productName} · 法兰结构示意图` };
-  }
-  if (/膨胀/.test(productName)) {
-    return { url: SAMPLE_PRODUCT_IMAGES.anchorBoltPhoto, caption: `${productName} · 锚固结构示意图` };
-  }
-  if (/搅拌/.test(productName) || industryName === "饲料加工机械") {
-    return { url: SAMPLE_PRODUCT_IMAGES.mixerPhoto, caption: `${productName} · 主机与控制柜示意图` };
-  }
-  return { url: SAMPLE_PRODUCT_IMAGES.hexBoltPhoto, caption: `${productName} · 工业结构示意图` };
-}
-
-/** 生成新建态 SEO 标题（sukld 规则：产品核心词 + 关键卖点/应用场景） */
 function buildSeoTitle({ productName, highlightsAndScenes, industryName, lang }) {
   const base = String(productName || "").trim();
   if (!base) return lang === "en" ? "Industrial Product" : "未命名产品";
@@ -599,14 +600,15 @@ function buildSeoTitle({ productName, highlightsAndScenes, industryName, lang })
 }
 
 /**
- * 核心生成函数：ProductDetail_Skill（同时服务「列表页 AI生成产品详情」与「编辑页 AI优化详情」）
+ * 核心生成函数：ProductDetail_Skill（v2.1 · 单向全量读编辑页 + 零占位 + 动态合并 + 选型边界 + 方案 B 动态建议）
  */
 export function generateProductDetail({
   mode = "optimize", // 'create' | 'optimize'
+  product = null, // 完整编辑页产品对象（优化态单向全量读取）
   productName,
   categoryName,
   industryName,
-  autoIndustry = false,
+  autoIndustry = true,
   existingSummary = "",
   existingHtml = "",
   extraText = "",
@@ -617,134 +619,147 @@ export function generateProductDetail({
   serviceAndDelivery = "",
   specialCompliance = "",
   uploadedImages = [],
-  autoMatchPhoto = false,
   siteProfileFields = [],
-  keywords = "",
-  strategy = "honest_placeholder",
+  strategy = "strict_fact", // 'strict_fact' | 'general_draft'
   language = "auto",
   enableWebSearch = false,
   webSearchFallback = false,
   aiReadyContext = null,
 }) {
-  const safeName = (productName || "当前产品").trim();
-  const lang = detectPrimaryLanguage(
-    `${safeName} ${specs} ${highlightsAndScenes}`,
-    existingHtml,
-    language,
-  );
+  const normalizedStrategy = strategy === "general_draft" ? "general_draft" : "strict_fact";
+  const structured = product ? collectStructuredProductFields(product) : { fields: [], mainImages: [], attachments: [], count: 0 };
+
+  // 极简模式可能未填 productName，自动从 rawMaterial 提取
+  const autoExtracted = !String(productName || "").trim() && extraText ? extractProductFields(extraText) : {};
+  const safeName = (productName || autoExtracted.productName || product?.title || "当前产品").trim();
+  const effectiveCategory = categoryName || autoExtracted.categoryName || product?.categoryName || "";
+  const effectiveSpecs = specs || autoExtracted.specs || "";
+  const effectiveHighlights = highlightsAndScenes || autoExtracted.highlightsAndScenes || "";
+  const effectiveDeliveryInput = serviceAndDelivery || autoExtracted.serviceAndDelivery || "";
+  const effectiveOther = specialCompliance || autoExtracted.specialCompliance || "";
+
+  const lang = detectPrimaryLanguage(`${safeName} ${effectiveSpecs} ${effectiveHighlights}`, existingHtml, language);
   const effectiveIndustry =
     aiReadyContext?.industry ||
     (autoIndustry || !industryName
       ? inferIndustryFromProduct({
           productName: safeName,
-          categoryName,
-          specs,
-          highlightsAndScenes,
-          rawMaterial: `${extraText} ${uploadedText}`,
-          specialCompliance,
+          categoryName: effectiveCategory,
+          specs: effectiveSpecs,
+          highlightsAndScenes: effectiveHighlights,
+          rawMaterial: `${extraText} ${uploadedText} ${structured.fields.map((f) => f.value).join(" ")}`,
+          specialCompliance: effectiveOther,
         })
       : industryName);
 
   const isFastener = /螺栓|螺母|垫圈|锚栓|紧固/.test(safeName) || effectiveIndustry === "紧固件";
   const isValve = /阀|泵/.test(safeName) || effectiveIndustry === "阀门与流体控制";
   const isMixer = /搅拌/.test(safeName) || effectiveIndustry === "饲料加工机械";
-  const otherNotes = String(specialCompliance || "").trim();
   const isFoodPharma =
     effectiveIndustry === "食品与医药" ||
-    /成分|配料|营养|禁忌|适用人群|过敏|医药|食品/.test(otherNotes);
+    /成分|配料|营养|禁忌|适用人群|过敏|医药|食品/.test(effectiveOther);
 
   const existingImages = extractExistingImages(existingHtml);
   const existingSections = extractExistingSections(existingHtml);
 
-  const resolvedUploadedImages =
-    uploadedImages.length > 0
-      ? uploadedImages
-      : autoMatchPhoto && existingImages.length === 0
-        ? [pickAutoPhoto(effectiveIndustry, safeName)]
-        : [];
+  // 图文来源：优化态优先 100% 保留原正文图（原正文无图时按需引入编辑页主图）；新建态融入上传图
+  const imageItems = [];
+  if (existingImages.length > 0) {
+    existingImages.forEach((img, idx) => {
+      const cap = img.originalCaption || `${safeName} · 结构与实拍展示（图${idx + 1}）`;
+      const alt = img.altOptimized ? `${safeName} ${cap}` : img.originalAlt;
+      imageItems.push({
+        src: img.src,
+        alt,
+        caption: cap,
+        role: classifyImageRole(cap, alt, idx),
+        fromOriginal: true,
+      });
+    });
+  } else if (mode === "optimize" && structured.mainImages.length > 0) {
+    structured.mainImages.slice(0, 2).forEach((img, idx) => {
+      const cap = img.caption || `${safeName} 产品主图展示`;
+      imageItems.push({
+        src: img.url,
+        alt: `${safeName} ${cap}`,
+        caption: cap,
+        role: classifyImageRole(cap, img.name, idx),
+        fromOriginal: false,
+      });
+    });
+  } else if (uploadedImages.length > 0) {
+    uploadedImages.forEach((img, idx) => {
+      const cap = (img.caption || "").trim() || `${safeName} · 实拍细节图（图${idx + 1}）`;
+      imageItems.push({
+        src: img.url,
+        alt: `${safeName} ${cap}`,
+        caption: cap,
+        role: classifyImageRole(cap, img.name, idx),
+        fromOriginal: false,
+      });
+    });
+  }
 
   const profileMap = Object.fromEntries(
     siteProfileFields.filter((f) => f.enabled && f.value).map((f) => [f.key, f.value]),
   );
-
   const supplied = aiReadyContext?.supplied || {};
   const qualifiedNames = (aiReadyContext?.modules || [])
     .filter((m) => m.status === "pass" || m.status === "done")
     .map((m) => m.name);
 
-  const kwList = String(keywords || "")
-    .split(/[,，、\s]+/)
-    .map((k) => k.trim())
-    .filter(Boolean);
-  const kwPhrase =
-    lang === "en"
-      ? kwList.length
-        ? `, engineered for ${kwList.slice(0, 3).join(", ")}`
-        : ""
-      : kwList.length
-        ? `，重点覆盖${kwList.slice(0, 3).join("、")}等采购选型场景`
-        : "";
-
-  const brandName = profileMap.brand ? "越通紧固件" : "";
-  const brandLead = brandName && isFastener ? `${brandName}` : "";
-
+  // 优化态严格保持原标题不变；新建态按 SEO 规则生成建议标题
   const generatedTitle =
     mode === "create"
-      ? buildSeoTitle({ productName: safeName, highlightsAndScenes, industryName: effectiveIndustry, lang })
+      ? buildSeoTitle({ productName: safeName, highlightsAndScenes: effectiveHighlights, industryName: effectiveIndustry, lang })
       : safeName;
 
-  // 1. 生成优化后的产品摘要（summary：80–120 字）
+  // 商务与交付实据整合（编辑页交货期/MOQ/阶梯价 + 表单输入 + AI Ready 补充）
+  const structuredDeliveryParts = structured.fields
+    .filter((f) => /交货期|起订量|阶梯参考价/.test(f.key))
+    .map((f) => `${f.key}：${f.value}`);
+  const mergedDeliveryFacts = [
+    effectiveDeliveryInput.trim(),
+    ...structuredDeliveryParts,
+    supplied.service?.text ? `售后保障：${supplied.service.text}` : "",
+    supplied.pack?.text ? `包装与物流：${supplied.pack.text}` : "",
+  ].filter(Boolean);
+
+  // 1. 生成优化后的产品概述（80–120 字）
+  const brandPrefix = profileMap.brand && isFastener ? "越通紧固件" : "";
   let summary = "";
   if (lang === "en") {
-    const cleanScenes = highlightsAndScenes.trim().slice(0, 90);
-    summary = `${safeName} (${categoryName || effectiveIndustry}) is designed for industrial procurement and reliable field operation${kwPhrase}. ${
-      cleanScenes ? `${cleanScenes}. ` : ""
-    }Includes structured technical specifications, application guidance, quality assurance, and procurement FAQs.`.slice(0, 220);
+    summary = `${safeName} (${effectiveCategory || effectiveIndustry}) is designed for B2B industrial procurement and reliable field operation. Structured with verified specifications, operating boundaries, and buyer selection FAQs.`.slice(0, 210);
   } else {
-    const summaryParts = [];
-    if (highlightsAndScenes.trim()) {
-      const compactHighlight = highlightsAndScenes
+    const parts = [];
+    if (effectiveHighlights.trim()) {
+      const compact = effectiveHighlights
         .replace(/^(核心优势|应用场景|卖点|特点)[：:]\s*/gm, "")
-        .replace(/[。；;]\s*/g, "，")
-        .replace(/\n+/g, "，")
+        .replace(/[。；;\n]+/g, "，")
         .replace(/，{2,}/g, "，")
         .replace(/^[，\s]+|[，\s]+$/g, "")
-        .trim()
-        .slice(0, 68);
-      summaryParts.push(`${safeName}面向${effectiveIndustry}采购与应用需求，${compactHighlight}${kwPhrase}。`);
+        .slice(0, 66);
+      parts.push(`${brandPrefix}${safeName}面向${effectiveIndustry}工程采购需求，${compact}。`);
     } else if (isFastener) {
-      summaryParts.push(
-        `${brandLead}${safeName}面向钢结构、机械装配与工程安装紧固需求，提供清晰的规格参数与稳定批次供货能力${kwPhrase}。`,
-      );
+      parts.push(`${brandPrefix}${safeName}面向钢结构连接、机械装配与工程安装紧固工况，规格清晰、批次一致。`);
     } else if (isValve) {
-      summaryParts.push(
-        `${safeName}面向市政供水、泵房与工业管网流体截断控制需求，兼顾密封可靠性、防腐工艺与工程选型便利性${kwPhrase}。`,
-      );
+      parts.push(`${safeName}面向市政给排水与工业管网截断控制，兼顾密封可靠性与工程选型便利。`);
     } else if (isMixer) {
-      summaryParts.push(
-        `${safeName}支持最多 8 种饲料原料按设定重量比例自动配料称重与均匀搅拌，适配规模化智能饲喂料线${kwPhrase}。`,
-      );
+      parts.push(`${safeName}支持最多 8 种饲料原料按重量比例自动配料称重与均匀搅拌，适配规模化饲喂料线。`);
     } else {
-      summaryParts.push(
-        `${safeName}（${categoryName || effectiveIndustry}）围绕 B2B 工程选型与稳定交付需求设计，系统呈现规格参数、应用场景、安装维护与采购常见问题${kwPhrase}。`,
-      );
+      parts.push(`${safeName}面向${effectiveIndustry} B2B 选型与项目采购，系统呈现核心参数、工况边界与采购问答。`);
     }
-    if (serviceAndDelivery.trim()) {
-      summaryParts.push(serviceAndDelivery.trim().slice(0, 38).replace(/[。；;]+$/, "") + "。");
+    if (mergedDeliveryFacts.length > 0) {
+      parts.push(`${mergedDeliveryFacts[0].replace(/[。；;]+$/, "").slice(0, 40)}。`);
     } else if (profileMap.certificates) {
-      summaryParts.push("支持标准规范生产与稳定批次交付。");
-    } else if (supplied.service?.text) {
-      summaryParts.push(`售后保障：${supplied.service.text.slice(0, 36)}。`);
-    } else {
-      summaryParts.push("支持工业项目稳定供货与规范化选型咨询。");
+      parts.push("出厂遵循质量检验规范，支持按项目工况核验选型。");
     }
-    summary = summaryParts.join("").slice(0, 128);
+    summary = parts.join("").slice(0, 126);
   }
 
-  // 2. 组装正文各板块（对齐 15 板块行业规范）
+  // 2. 分章节组装（按资料丰度动态合并精简，无占位符，L2 按相关性裁剪）
   const blocks = [];
   const keptQualifiedModules = [];
-
   let imagesPlacedInKept = false;
   const keptBlocks = [];
 
@@ -758,334 +773,296 @@ export function generateProductDetail({
           modName,
           html: matched.replace(
             /<section([^>]*)>/i,
-            `<section$1 class="pdp-section pdp-kept-section" data-pdp-kept-module="${escapeHtml(modName)}"><div data-pdp-preview-only="1" class="pdp-kept-badge">AI Ready 检测合格 · 保持原内容不变（${escapeHtml(modName)}）</div>`,
+            `<section$1 class="pdp-section pdp-kept-section" data-pdp-kept-module="${escapeHtml(modName)}"><div data-pdp-preview-only="1" class="pdp-kept-badge">AI Ready 合格模块 · 原样保留（${escapeHtml(modName)}）</div>`,
           ),
         });
       }
     });
   }
 
+  const placedSrcs = new Set();
+  const pullImagesForRole = (role) => {
+    if (imagesPlacedInKept) return "";
+    const matched = imageItems.filter((img) => img.role === role && !placedSrcs.has(img.src));
+    matched.forEach((img) => placedSrcs.add(img.src));
+    return matched.map((img) => renderFigureHtml(img.src, img.alt, img.caption)).join("\n");
+  };
+  const pullRemainingImages = () => {
+    if (imagesPlacedInKept) return "";
+    const rest = imageItems.filter((img) => !placedSrcs.has(img.src));
+    rest.forEach((img) => placedSrcs.add(img.src));
+    return rest.map((img) => renderFigureHtml(img.src, img.alt, img.caption)).join("\n");
+  };
+
+  // (1) 核心概述
   const overviewLead =
     lang === "en"
-      ? `${safeName} is engineered for ${effectiveIndustry} procurement and field deployment${kwPhrase}. Below is a structured overview covering verified technical specifications, performance features, application scenarios, installation guidance, after-sales support, and buyer FAQs.`
+      ? `${safeName} is configured for ${effectiveIndustry} procurement and field operation. Key specifications, selection boundaries, and procurement FAQs are summarized below based on verified product records.`
       : isFastener
-        ? `${brandLead}${safeName}是面向机械装备装配、钢结构连接与工业设施锚固的标准化紧固件产品${kwPhrase}。本页依据${effectiveIndustry}行业规范，系统整理规格参数、核心性能、典型应用场景、安装维护、商务交付与选型问答，便于工程师与采购人员快速核验适配性。`
+        ? `${brandPrefix}${safeName}是面向钢结构节点连接、设备机架装配与工业锚固的紧固件产品。下文整合当前产品规格、结构性能、工况选型边界与采购要点，便于工程师与采购人员快速核验适配性。`
         : isValve
-          ? `${safeName}面向市政给排水、泵房与工业管网流体控制工况${kwPhrase}。本页依据${effectiveIndustry}行业规范，完整梳理通径压力与材质参数、结构密封优势、安装运维要点及交付售后保障，支持项目选型快速对接。`
+          ? `${safeName}面向市政给排水管网、泵房及消防管线截断控制工况，聚焦结构密封可靠性、耐腐工艺与选型匹配要点。`
           : isMixer
-            ? `${safeName}是面向现代化养殖场自动饲喂系统的多通道称重搅拌核心设备${kwPhrase}。设备最多可对接 8 种饲料原料，通过搅拌筒体称重传感器与生产计算机联动控制，实现精准配比、均匀混合与高效料线输送。`
-            : `${safeName}面向${effectiveIndustry}领域的专业采购与工程落地需求${kwPhrase}。下文依据行业内容规范，围绕规格参数、核心性能、应用方案、安装维护及交付保障进行结构化说明，帮助采购方高效完成技术评估。`;
+            ? `${safeName}面向现代化养殖场自动饲喂系统，支持最多 8 种饲料原料按配方重量比例精准称重、均匀混合并直连料线输送。`
+            : `${safeName}面向${effectiveIndustry} B2B 选型与项目落地需求，基于现有产品资料整理核心参数、适用边界与采购参考。`;
 
-  const extraNote = [extraText, uploadedText]
-    .filter(Boolean)
-    .join("；")
-    .slice(0, 180);
-
-  const primaryImagesHtml =
-    !imagesPlacedInKept && existingImages.length
-      ? buildPreservedImagesHtml(existingImages, safeName)
-      : resolvedUploadedImages.length
-        ? buildUploadedImagesHtml(resolvedUploadedImages.slice(0, 1), safeName, lang)
-        : "";
+  const overviewImgHtml = pullImagesForRole("overview");
+  const extraNote = mode === "optimize" ? [extraText, uploadedText].filter(Boolean).join("；").slice(0, 180) : "";
 
   blocks.push(`
-<section class="pdp-section" style="margin:0 0 18px;padding:16px 18px;background:#f8fafc;border:1px solid #dbeafe;border-radius:6px;">
+<section class="pdp-section" style="margin:0 0 16px;padding:16px 18px;background:#f8fafc;border:1px solid #dbeafe;border-radius:6px;">
   <h2 style="margin:0 0 8px;font-size:16px;font-weight:600;color:#0f172a;">${lang === "en" ? "Product Overview" : "产品核心概述"}</h2>
   <p style="margin:0;color:#334155;line-height:1.75;">${escapeHtml(overviewLead)}</p>
-  ${extraNote && mode === "optimize" ? `<p style="margin:8px 0 0;color:#1e40af;font-size:13px;line-height:1.65;"><strong>已融合本次补充资料：</strong>${escapeHtml(extraNote)}${uploadedFileName ? `（来源文档：${escapeHtml(uploadedFileName)}）` : ""}</p>` : ""}
-  ${otherNotes && !isFoodPharma ? `<p style="margin:8px 0 0;color:#334155;line-height:1.75;">${escapeHtml(otherNotes)}</p>` : ""}
-  ${primaryImagesHtml}
+  ${extraNote ? `<p style="margin:8px 0 0;color:#1e40af;font-size:13px;line-height:1.65;"><strong>本次补充要点：</strong>${escapeHtml(extraNote)}${uploadedFileName ? `（${escapeHtml(uploadedFileName)}）` : ""}</p>` : ""}
+  ${effectiveOther && !isFoodPharma ? `<p style="margin:8px 0 0;color:#334155;line-height:1.75;">${escapeHtml(effectiveOther)}</p>` : ""}
+  ${overviewImgHtml}
 </section>
   `.trim());
 
-  // 规格参数模块（敏感板块 yjpqi）
+  // (2) 规格参数表（有真实数据或先写通用才渲染，严谨模式下完全无参数直接跳过，零占位符）
   const keptSpec = keptBlocks.find((b) => b.modName === "规格参数");
+  let hasSpecTable = Boolean(keptSpec);
+  const specRows = keptSpec
+    ? []
+    : buildSpecRows({
+        productName: safeName,
+        industryName: effectiveIndustry,
+        existingHtml,
+        structuredFields: structured.fields,
+        specs: effectiveSpecs,
+        extraText,
+        uploadedText,
+        aiReadySupplied: supplied,
+        strategy: normalizedStrategy,
+        lang,
+      });
+
+  const specImgHtml = pullImagesForRole("spec");
   if (keptSpec) {
     blocks.push(keptSpec.html);
-  } else {
-    const specRows = buildSpecRows({
-      productName: safeName,
-      industryName: effectiveIndustry,
-      existingHtml,
-      specs,
-      extraText,
-      uploadedText,
-      aiReadySupplied: supplied,
-      strategy,
-      lang,
-    });
-    const specTitle =
-      lang === "en"
-        ? "Technical Specifications"
-        : isFastener
-          ? "关键技术规格与尺寸参数"
-          : isValve
-            ? "阀门技术参数与结构标准"
-            : isMixer
-              ? "设备核心技术参数"
-              : "产品规格参数列表";
+  } else if (specRows.length > 0) {
+    hasSpecTable = true;
+    const specTitle = isFastener
+      ? "技术规格与关键参数"
+      : isValve
+        ? "阀门技术参数与执行标准"
+        : isMixer
+          ? "设备核心技术参数"
+          : "产品规格参数";
     blocks.push(`
-<section class="pdp-section" style="margin:0 0 18px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
+<section class="pdp-section" style="margin:0 0 16px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
   <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">${specTitle}</h2>
-  <p style="margin:0 0 10px;color:#475569;font-size:13px;">${lang === "en" ? "Structured based on verified product inputs for technical review and procurement comparison:" : "以下参数严格基于产品真实资料整理，便于图纸核对与批次验收："}</p>
   <table style="width:100%;border-collapse:collapse;font-size:13px;">
     <thead>
       <tr style="background:#f1f5f9;">
-        <th style="border:1px solid #e2e8f0;padding:8px 12px;text-align:left;width:32%;color:#0f172a;">${lang === "en" ? "Parameter" : "参数项"}</th>
-        <th style="border:1px solid #e2e8f0;padding:8px 12px;text-align:left;color:#0f172a;">${lang === "en" ? "Specification" : "指标 / 说明"}</th>
+        <th style="border:1px solid #e2e8f0;padding:8px 12px;text-align:left;width:32%;color:#0f172a;">参数项</th>
+        <th style="border:1px solid #e2e8f0;padding:8px 12px;text-align:left;color:#0f172a;">指标 / 说明</th>
       </tr>
     </thead>
     <tbody>
       ${specRows
         .map(
-          ([k, v]) => `<tr><td style="border:1px solid #e2e8f0;padding:8px 12px;font-weight:500;color:#334155;">${escapeHtml(k)}</td><td style="border:1px solid #e2e8f0;padding:8px 12px;color:#334155;">${v}</td></tr>`,
+          ([k, v]) => `<tr><td style="border:1px solid #e2e8f0;padding:8px 12px;font-weight:500;color:#334155;">${escapeHtml(k)}</td><td style="border:1px solid #e2e8f0;padding:8px 12px;color:#334155;">${escapeHtml(v)}</td></tr>`,
         )
         .join("")}
     </tbody>
   </table>
+  ${specImgHtml}
 </section>
     `.trim());
   }
 
-  // 核心性能与工艺优势（ysupd + yzbfv）
-  const userHighlightPoints = String(highlightsAndScenes || "")
+  // (2.5) 编辑页产品附件自动入流（仅附件非空时展示，不编造）
+  if (structured.attachments.length > 0) {
+    blocks.push(`
+<section class="pdp-section" style="margin:0 0 16px;padding:14px 18px;background:#f8fafc;border:1px solid #dbeafe;border-radius:6px;">
+  <h2 style="margin:0 0 8px;font-size:15px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">技术资料与附件</h2>
+  <ul style="margin:0;padding-left:18px;color:#334155;font-size:13px;line-height:1.8;">
+    ${structured.attachments
+      .map(
+        (att) => `<li><strong>${escapeHtml(att.name)}</strong>${att.size ? `（${escapeHtml(att.size)}）` : ""} — 供技术选型、图纸核对与入厂验收参考</li>`,
+      )
+      .join("")}
+  </ul>
+</section>
+    `.trim());
+  }
+
+  // (3) 结构性能与工艺特点（融入局部细节图与相关性裁剪的 L2 能力）
+  const userHighlightPoints = String(effectiveHighlights || "")
     .split(/[\n；;]+/)
     .map((s) => s.replace(/^(核心优势|卖点|特点|应用场景)[：:]\s*/, "").trim())
     .filter(Boolean);
 
-  const perfTitle =
-    lang === "en"
-      ? "Key Performance & Structural Advantages"
-      : isFastener
-        ? "结构特点与紧固性能"
-        : isValve
-          ? "密封性能与阀体工艺特点"
-          : isMixer
-            ? "配料称重与输送核心优势"
-            : "产品功能与性能介绍";
-
   const perfBullets =
-    userHighlightPoints.length > 0 && lang === "zh"
-      ? userHighlightPoints.slice(0, 4).map((pt, idx) => `<strong>亮点 ${idx + 1}：</strong>${escapeHtml(pt)}`)
-      : lang === "en"
+    userHighlightPoints.length > 0
+      ? userHighlightPoints.slice(0, 4).map((pt) => escapeHtml(pt))
+      : isFastener
         ? [
-            "<strong>Reliable Structural Design:</strong> Built for continuous industrial operation with consistent dimensional tolerances.",
-            "<strong>Flexible Application Fit:</strong> Configurable specifications to match site load, media, and installation requirements.",
-            "<strong>Quality Traceability:</strong> Batch inspection and specification labeling support repeatable B2B procurement.",
+            "<strong>螺纹咬合稳定：</strong>冷镦成形牙型规整，装配旋合顺畅，降低现场滑丝与偏心受力风险。",
+            "<strong>批次尺寸一致：</strong>关键公差受控，适配电动/气动定扭扳手批量施工作业。",
           ]
-        : isFastener
+        : isValve
           ? [
-              "<strong>螺纹咬合稳定：</strong>采用标准牙型冷镦成形工艺，装配旋合顺畅，降低现场滑丝与偏心受力风险。",
-              "<strong>装配一致性高：</strong>同批次尺寸公差受控，便于电动/气动定扭扳手批量施工作业。",
-              "<strong>工况适配灵活：</strong>可根据室内干燥、户外潮湿或工业轻腐蚀环境选配对应材质与防腐表面处理。",
+              "<strong>弹性软密封设计：</strong>阀板橡胶包覆补偿管路微变形，降低关闭渗漏风险。",
+              "<strong>平底流道防淤积：</strong>阀座底部与管路平齐，减少杂物沉积保持启闭顺畅。",
             ]
-          : isValve
+          : isMixer
             ? [
-                "<strong>弹性软密封设计：</strong>阀板采用弹性包胶结构，补偿微小管路变形，有效降低关闭渗漏风险。",
-                "<strong>平底流道防淤积：</strong>阀座底部与管路平齐，减少泥沙与杂物堆积，保持长期启闭顺畅。",
-                "<strong>多重防腐工艺：</strong>阀体内外采用耐腐蚀涂层处理，适应市政供水与潮湿泵房环境。",
+                "<strong>8 通道称重联动：</strong>搅拌筒体配置称重传感器，与生产计算机联动精准控料。",
+                "<strong>料线闭环衔接：</strong>混合完成后直连料线输往食槽，降低人工投料误差。",
               ]
-            : isMixer
-              ? [
-                  "<strong>最多 8 通道精准配料：</strong>支持多配方同时按重量比例设定，数据由生产计算机统一输入与读取。",
-                  "<strong>双筒体传感监测：</strong>搅拌筒体标配称重传感器，暂存筒体可选配空料感应或称重传感器，防止断料与过载。",
-                  "<strong>料线闭环衔接：</strong>搅拌完成后直接衔接自动料线输往食槽，减少人工投料误差与交叉污染。",
-                ]
-              : [
-                  "<strong>结构可靠，适配工业连续工况：</strong>关键承力与连接部位经过工艺强化，兼顾装配便捷性与长期稳定性。",
-                  "<strong>规格选型清晰：</strong>可结合终端负载、介质环境与安装空间进行针对性型号匹配。",
-                  "<strong>标准化与定制兼顾：</strong>满足常规现货快速补采，同时支持工程配套按图纸协同打样。",
-                ];
+            : [
+                "<strong>结构可靠：</strong>面向工业连续运行工况设计，兼顾现场装配便捷性与稳定性。",
+                "<strong>支持按需配套：</strong>常规型号支持标准选型，复杂项目可按图纸对接定制。",
+              ];
 
+  // L2 按相关性裁剪：只取 1 条最相关资质/工艺优势融入，拒绝整段复读全公司 6 项长文
+  const relevantL2Note = isFastener
+    ? profileMap.certificates
+      ? `质量保障：${profileMap.certificates}`
+      : profileMap.advantages || ""
+    : profileMap.certificates || profileMap.advantages || "";
+
+  const perfImgHtml = pullImagesForRole("perf");
   blocks.push(`
-<section class="pdp-section" style="margin:0 0 18px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
-  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">${perfTitle}</h2>
+<section class="pdp-section" style="margin:0 0 16px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
+  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">${isFastener ? "结构特点与紧固性能" : isValve ? "密封性能与工艺特点" : "核心性能与工艺特点"}</h2>
   <ul style="margin:0;padding-left:20px;color:#334155;line-height:1.8;">
     ${perfBullets.map((li) => `<li style="margin-bottom:6px;">${li}</li>`).join("")}
+    ${relevantL2Note ? `<li style="margin-bottom:0;">${escapeHtml(relevantL2Note)}</li>` : ""}
   </ul>
+  ${perfImgHtml}
 </section>
   `.trim());
 
-  // 典型应用场景与行业解决方案（rudao + fxptw，若有第 2+ 张上传图嵌入此处）
-  const extraUploadedHtml =
-    resolvedUploadedImages.length > 1
-      ? buildUploadedImagesHtml(resolvedUploadedImages.slice(1), safeName, lang)
-      : "";
+  // (4) 应用场景与 B2B 选型边界（合并场景+行业方案，植入适用与不适用边界 + 相关案例背书）
+  const sceneLine = userHighlightPoints.find((s) => /市政|管网|泵房|工程|车间|设备|钢结构|场景|用于|适用|光伏/.test(s));
+  const sceneLead = sceneLine
+    ? `适用于${sceneLine}，满足项目标准选型、稳定装配与长期复购需求。`
+    : isFastener
+      ? "适用于钢结构厂房节点连接、自动化设备机架组装、管廊支架与设备基座锚固等工业紧固场景。"
+      : isValve
+        ? "适用于市政给排水主管网、小区二次供水泵房、消防管线及工业循环水系统截断控制。"
+        : isMixer
+          ? "适用于规模化畜禽养殖场的精准营养饲喂车间，实现多原料配比与自动料线供料。"
+          : `适用于${effectiveIndustry}典型工程装配与设备配套工况。`;
 
-  const sceneLine = userHighlightPoints.find((s) => /市政|管网|泵房|工程|车间|设备|钢结构|场景|用于|适用/.test(s));
-  const sceneLead =
-    lang === "en"
-      ? `Suitable for typical ${effectiveIndustry} installations, equipment integration, and project replenishment where predictable performance and lifecycle reliability are required.`
-      : sceneLine
-        ? `重点面向${sceneLine}，帮助工程与采购团队快速完成标准选型、稳定安装及批次复购。`
-        : isFastener
-          ? "适用于钢结构厂房节点连接、工业自动化设备机架组装、电力配电柜与管廊支架固定等需要明确拉拔/抗剪承载的工程场景。"
-          : isValve
-            ? "适用于市政给排水管网、二次供水泵房、建筑消防管线及工业循环水系统的启闭与检修截断控制。"
-            : isMixer
-              ? "适用于规模化畜禽养殖场的精准营养饲喂车间，解决多品种原料人工配比波动大、料线供料不均及饲喂数据难追溯问题。"
-              : `围绕${effectiveIndustry}典型终端工况，重点解决选型标准不统一、现场装配效率低及长期服役可靠性不足等采购痛点。`;
+  const allFactText = [
+    ...specRows.map(([k, v]) => `${k} ${v}`),
+    effectiveSpecs,
+    extraText,
+    uploadedText,
+    existingHtml.replace(/<[^>]+>/g, " "),
+  ].join(" ");
+  const boundaryNote = buildSelectionBoundary({
+    productName: safeName,
+    industryName: effectiveIndustry,
+    factText: allFactText,
+    lang,
+  });
 
+  // L2 真实客户案例按品类相关性节选（仅紧固件演示站命中时带入 1 句，防无关产品乱贴案例）
+  const relevantCaseNote = isFastener && profileMap.cases ? `工程应用背书：${profileMap.cases}` : "";
   const webSceneExtra =
     enableWebSearch && !webSearchFallback
-      ? lang === "en"
-        ? `<p style="margin:8px 0 0;color:#334155;line-height:1.75;"><strong>Learned from similar product pages:</strong> Comparable listings lead with verifiable specs, a clear use case, and a concrete delivery promise. This page follows that structure and keeps only facts supplied for this product.</p>`
-        : `<p style="margin:8px 0 0;color:#334155;line-height:1.75;"><strong>同类产品页写法借鉴：</strong>同类或相同产品页通常先写清可核验规格，再说明适用工况，并用明确的交付承诺收束。本文沿用这一结构，优点只吸收写法，参数与承诺仍以本次提供的资料为准。</p>`
+      ? `<p style="margin:8px 0 0;color:#334155;line-height:1.75;"><strong>同类选型参考：</strong>结合同类工业品采购关注维度，建议在确认规格时同步核对载荷等级、防腐工艺与现场配合公差。</p>`
       : "";
+  const sceneImgHtml = `${pullImagesForRole("scene")}\n${pullRemainingImages()}`.trim();
 
   blocks.push(`
-<section class="pdp-section" style="margin:0 0 18px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
-  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">${lang === "en" ? "Typical Application Scenarios" : "应用场景与选型建议"}</h2>
-  <p style="margin:0;color:#334155;line-height:1.75;">${escapeHtml(sceneLead)}</p>
+<section class="pdp-section" style="margin:0 0 16px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
+  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">应用场景与选型建议</h2>
+  <p style="margin:0 0 8px;color:#334155;line-height:1.75;">${escapeHtml(sceneLead)}</p>
+  <p style="margin:0;padding:10px 12px;background:#f8fafc;border-left:3px solid #3989ff;border-radius:4px;color:#1e293b;font-size:13px;line-height:1.7;">${escapeHtml(boundaryNote)}</p>
+  ${relevantCaseNote ? `<p style="margin:8px 0 0;color:#475569;font-size:13px;line-height:1.7;">${escapeHtml(relevantCaseNote)}</p>` : ""}
   ${webSceneExtra}
-  ${extraUploadedHtml}
+  ${sceneImgHtml}
 </section>
   `.trim());
 
-  // 特殊品类（食品/医药）：营养成分说明 + 适用人群与禁忌说明（evpcs / nifak ●）
-  if (isFoodPharma) {
-    const specialText = otherNotes;
-    const specialBody = specialText
-      ? `<p style="margin:0;color:#334155;line-height:1.75;">${escapeHtml(specialText)}</p>`
-      : strategy === "honest_placeholder"
-        ? `<p data-pdp-placeholder-block="1" style="margin:0;color:#334155;line-height:1.75;"><strong>${lang === "en" ? "Ingredients & Usage Restrictions:" : "成分与适用人群禁忌："}</strong>${makePlaceholderSpan(lang === "en" ? "Verified ingredients, nutrition facts, target audience and contraindications" : "真实配料/成分表、适用人群、禁忌及储存条件", lang)}</p>`
-        : `<p style="margin:0;color:#334155;line-height:1.75;">${lang === "en" ? "Please refer to the verified product label for full ingredient details, storage instructions, and applicable audience guidance." : "具体配料成分、适用人群及储存条件请以实际出厂标签与检验说明为准，发布前请补充可核验的产品标识信息。"}</p>`;
-
+  // 特殊品类（食品/医药）：仅在提供了真实成分/禁忌信息时输出，严谨模式不留占位符
+  if (isFoodPharma && effectiveOther) {
     blocks.push(`
-<section class="pdp-section" style="margin:0 0 18px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
-  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">${lang === "en" ? "Ingredients, Target Audience & Precautions" : "成分说明与适用人群禁忌"}</h2>
-  ${specialBody}
+<section class="pdp-section" style="margin:0 0 16px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
+  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">成分说明与适用注意事项</h2>
+  <p style="margin:0;color:#334155;line-height:1.75;">${escapeHtml(effectiveOther)}</p>
 </section>
     `.trim());
   }
 
-  // 安装使用与维护安全注意事项（fmwkq + kcbfw + dvkeu）
-  blocks.push(`
-<section class="pdp-section" style="margin:0 0 18px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
-  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">${lang === "en" ? "Installation, Maintenance & Safety Notes" : "安装使用、维护与安全注意事项"}</h2>
+  // (5) 安装与使用注意事项（合并原安装/维护/安全三节为紧凑 1 节，宁短勿水；仅机械/阀门/紧固件输出）
+  if (isFastener || isValve || isMixer || normalizedStrategy === "general_draft") {
+    blocks.push(`
+<section class="pdp-section" style="margin:0 0 16px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
+  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">安装与使用注意事项</h2>
   <ol style="margin:0;padding-left:20px;color:#334155;line-height:1.8;">
-    ${
-      lang === "en"
-        ? `
-    <li><strong>Pre-Installation Check:</strong> Verify model number, dimensions, and surface condition against the purchase order before mounting.</li>
-    <li><strong>Standardized Assembly:</strong> Follow recommended mounting torque and alignment procedures to prevent premature wear.</li>
-    <li><strong>Routine Inspection & Safety:</strong> Periodically inspect critical joints under vibration or pressure; disconnect power/pressure before maintenance.</li>`
-        : `
-    <li><strong>安装前核验：</strong>对照采购清单核对型号、接口/螺纹规格与表面状态，清理配合面油污及杂物。</li>
-    <li><strong>规范安装调试：</strong>${isFastener ? "按对应强度等级的推荐扭矩分步对称紧固，避免超扭导致螺纹拉伤或套管滑移。" : isValve ? "法兰对中后对称拧紧螺栓，安装完成后进行启闭行程与密封试压复核。" : isMixer ? "通电前校零称重传感器，在饲喂机控制电脑确认各通道原料配方比例后空载试运行。" : "按设备或工程安装工艺顺序装配，完成紧固与空载检查后再投入满载运行。"}</li>
-    <li><strong>周期巡检与安全：</strong>振动或承压工况建议定期复检关键连接位；严禁超负荷服役，维护前须断电卸压并做好安全防护。</li>`
-    }
+    <li><strong>装配前核验：</strong>对照订单核对型号、螺纹/法兰尺寸与表面状态，清理配合面油污及杂物。</li>
+    <li><strong>规范施工作业：</strong>${isFastener ? "按对应强度等级的推荐扭矩对称紧固，避免超扭导致螺纹拉伤或套管滑移。" : isValve ? "法兰对中后对称拧紧螺栓，安装完成后执行启闭行程与密封试压复核。" : isMixer ? "通电前校零称重传感器，确认配方通道参数后先空载试机再投入运行。" : "按设备装配工艺顺序紧固调试，经空载检查无异常后投入满载运行。"}</li>
+    <li><strong>运维安全边界：</strong>承压或振动工况建议周期复检紧固与密封状态；维护前务必断电卸压，严禁超负荷服役。</li>
   </ol>
 </section>
-  `.trim());
+    `.trim());
+  }
 
-  // L2 网站画像档案自动注入
-  const hasAnyProfile = Object.keys(profileMap).length > 0;
-  if (hasAnyProfile && lang === "zh") {
-    const profileItems = [];
-    if (profileMap.companyInfo) profileItems.push(`<li><strong>企业制造实力：</strong>${escapeHtml(profileMap.companyInfo)}</li>`);
-    if (profileMap.certificates) profileItems.push(`<li><strong>资质与质量保证：</strong>${escapeHtml(profileMap.certificates)}</li>`);
-    if (profileMap.mainBusiness) profileItems.push(`<li><strong>主营与定制能力：</strong>${escapeHtml(profileMap.mainBusiness)}</li>`);
-    if (profileMap.advantages) profileItems.push(`<li><strong>产品与服务优势：</strong>${escapeHtml(profileMap.advantages)}</li>`);
-    if (profileMap.cases) profileItems.push(`<li><strong>真实客户交付案例：</strong>${escapeHtml(profileMap.cases)}</li>`);
+  // (6) 商务交付与售后保障（严谨事实模式下：无任何交付/售后实据则跳过空壳，不写占位符）
+  const keptPack = keptBlocks.find((b) => b.modName === "包装与物流");
+  const keptService = keptBlocks.find((b) => b.modName === "售后服务");
+  if (keptPack) blocks.push(keptPack.html);
+  if (keptService) blocks.push(keptService.html);
 
+  if (!keptService && (mergedDeliveryFacts.length > 0 || normalizedStrategy === "general_draft")) {
+    const deliveryBody =
+      mergedDeliveryFacts.length > 0
+        ? mergedDeliveryFacts.map((line) => `<li style="margin-bottom:4px;">${escapeHtml(line)}</li>`).join("")
+        : `<li>提供售前选型对接与技术资料核验支持；具体包装方式、发货周期与质保条款按项目购销合同执行。</li>`;
     blocks.push(`
-<section class="pdp-section" style="margin:0 0 18px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
-  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">企业实力、资质保障与交付背书</h2>
+<section class="pdp-section" style="margin:0 0 16px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
+  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">商务交付与售后保障</h2>
   <ul style="margin:0;padding-left:20px;color:#334155;line-height:1.8;">
-    ${profileItems.join("")}
+    ${deliveryBody}
   </ul>
 </section>
     `.trim());
   }
 
-  // 售后服务与包装物流（敏感板块 tnpof + czgnm）
-  const keptPack = keptBlocks.find((b) => b.modName === "包装与物流");
-  const keptService = keptBlocks.find((b) => b.modName === "售后服务");
-
-  if (keptPack) blocks.push(keptPack.html);
-  if (keptService) {
-    blocks.push(keptService.html);
-  } else {
-    const deliveryText = String(serviceAndDelivery || "").trim();
-    const serviceEvidence = supplied.service?.text || "";
-    const packEvidence = supplied.pack?.text || "";
-
-    let serviceHtml = "";
-    let packHtml = "";
-
-    if (deliveryText) {
-      serviceHtml = `<p style="margin:0;color:#334155;line-height:1.75;"><strong>${lang === "en" ? "After-Sales & Delivery:" : "商务售后与包装交付："}</strong>${escapeHtml(deliveryText)}</p>`;
-    } else {
-      serviceHtml = serviceEvidence
-        ? `<p style="margin:0 0 6px;color:#334155;line-height:1.75;"><strong>售后服务承诺：</strong>${escapeHtml(serviceEvidence)}${supplied.service?.fileName ? `（附件依据：${escapeHtml(supplied.service.fileName)}）` : ""}</p>`
-        : strategy === "honest_placeholder"
-          ? `<p data-pdp-placeholder-block="1" style="margin:0 0 6px;color:#334155;line-height:1.75;"><strong>${lang === "en" ? "After-Sales Warranty:" : "售后服务承诺："}</strong>${makePlaceholderSpan(lang === "en" ? "Warranty period, coverage and response time" : "质保期限、保修范围与售后响应时效", lang)}</p>`
-          : `<p style="margin:0 0 6px;color:#334155;line-height:1.75;"><strong>${lang === "en" ? "After-Sales Support:" : "售后服务承诺："}</strong>${lang === "en" ? "Pre-sales technical selection and after-sales support provided per contract terms." : "提供规范化工业品售前选型对接与售后技术支持，具体质保期与响应机制按双方购销合同约定执行。"}</p>`;
-
-      packHtml = keptPack
-        ? ""
-        : packEvidence
-          ? `<p style="margin:0;color:#334155;line-height:1.75;"><strong>包装与交付说明：</strong>${escapeHtml(packEvidence)}</p>`
-          : strategy === "honest_placeholder"
-            ? `<p data-pdp-placeholder-block="1" style="margin:0;color:#334155;line-height:1.75;"><strong>${lang === "en" ? "Packaging & Lead Time:" : "包装与物流信息："}</strong>${makePlaceholderSpan(lang === "en" ? "Packaging unit, shipping method and standard lead time" : "单箱包装规格、运输方式与常规发货周期", lang)}</p>`
-            : `<p style="margin:0;color:#334155;line-height:1.75;"><strong>${lang === "en" ? "Packaging & Delivery:" : "包装与物流信息："}</strong>${lang === "en" ? "Moisture-resistant industrial packaging; standard models dispatched promptly and bulk orders scheduled in batches." : "采用工业防潮包装发运，常规现货订单快速出库，大宗工程订单支持分批排产交付。"}</p>`;
-    }
-
-    blocks.push(`
-<section class="pdp-section" style="margin:0 0 18px;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
-  <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">${lang === "en" ? "Warranty, Packaging & Delivery" : "售后服务与包装物流"}</h2>
-  ${serviceHtml}
-  ${packHtml}
-</section>
-    `.trim());
-  }
-
-  // 常见问题 FAQ（ebpgk，默认展开，至少 3 组）
-  const faqs =
-    lang === "en"
-      ? [
-          {
-            q: `Q1: What information should buyers provide when requesting a quote for ${safeName}?`,
-            a: "Please share required dimensions or drawings, operating media/environment, and estimated order quantity so our team can confirm exact availability and lead time.",
-          },
-          {
-            q: "Q2: Are custom specifications and batch inspection records available?",
-            a: "Yes. Standard items ship with routine factory inspection records, and custom engineering orders can be sampled against drawings before batch production.",
-          },
-          {
-            q: "Q3: How are packaging and technical support handled for project orders?",
-            a: "Products ship in moisture-protected industrial packaging, with technical assistance available for selection and installation.",
-          },
-        ]
-      : [
-          {
-            q: `Q1：采购 ${safeName} 前，建议提供哪些信息以便快速选型？`,
-            a: isFastener
-              ? "建议提供目标连接结构图纸、所需规格尺寸、使用环境（室内/户外/耐腐蚀需求）及预计批次采购量，我们可快速核对现货或排产周期。"
-              : isValve
-                ? "建议提供管路公称通径、设计工作压力、介质温度及连接法兰标准，以便快速确认对应型号与密封材质。"
-                : "建议提供现场工况条件、配套接口尺寸、目标产能或负载要求，技术团队可为您核对适用型号与配套附件。",
-          },
-          {
-            q: "Q2：是否支持按图纸非标定制及提供质检报告？",
-            a: profileMap.certificates
-              ? `支持。${profileMap.certificates}，支持按标准或图纸小批量打样确认后再批量供货。`
-              : "支持按常规标准供货或按客户图纸评估非标定制，交付时可按约定提供对应出厂检验记录。",
-          },
-          {
-            q: "Q3：常规订单发货与售后服务如何对接？",
-            a: serviceAndDelivery.trim()
-              ? serviceAndDelivery.trim()
-              : supplied.service?.text
-                ? `售后执行标准：${supplied.service.text}。交付周期依规格现货情况与合同约定确认。`
-                : "常规型号优先安排现货发出，项目大单可分批供货；如遇选型或安装疑问可直接联系技术客服响应。",
-          },
-        ];
+  // (7) 选型导向 FAQ（至少 3 组，至少 2 组聚焦选型与工况边界）
+  const faqs = [
+    {
+      q: `Q1：选型 ${safeName} 前，建议先确认哪些工况参数？`,
+      a: isFastener
+        ? "建议核对连接基体/板厚、所需规格尺寸、承载等级及使用环境（室内干燥/户外高湿/腐蚀介质），以便匹配准确材质与表面处理工艺。"
+        : isValve
+          ? "建议确认管路公称通径、公称压力等级、介质类型及温度范围，以及现场法兰连接标准，避免超温或错配压力等级。"
+          : "建议提供现场负载或产能要求、配套接口尺寸及运行环境条件，便于技术团队快速核对适用型号。",
+    },
+    {
+      q: isFastener
+        ? "Q2：室内与户外防腐工况，碳钢镀锌与不锈钢/达克罗该如何取舍？"
+        : isValve
+          ? "Q2：弹性座封闸阀是否可以用于长期半开节流调节？"
+          : `Q2：${safeName} 在特殊工况或非标接口下能否定制？`,
+      a: isFastener
+        ? "室内干燥常规装配优先选用碳钢环保镀锌兼顾成本与强度；若处于户外淋雨、沿海盐雾或潮湿环境，建议选用达克罗防腐或 304/316 不锈钢规格。"
+        : isValve
+          ? "不建议长期半开节流，以免高速介质冲刷损伤弹性包胶闸板；本产品主要用于管路全开全关截断与检修隔断。"
+          : profileMap.mainBusiness
+            ? `支持按图纸评估非标定制。${profileMap.mainBusiness}`
+            : "支持基于工程图纸与工况要求评估非标定制，并可先安排打样核验。",
+    },
+    {
+      q: "Q3：采购时能否核验质检记录或技术资料？",
+      a: structured.attachments.length > 0
+        ? `页面已关联《${structured.attachments[0].name}》等 ${structured.attachments.length} 份技术资料；批量供货可按约定随货提供对应检验记录。`
+        : profileMap.certificates
+          ? `可以。${profileMap.certificates}`
+          : "常规订单可按约定提供出厂规格检验记录，具体交付与资料要求欢迎在询价时一并说明。",
+    },
+  ];
 
   blocks.push(`
 <section class="pdp-section" style="margin:0;padding:16px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
-  <h2 style="margin:0 0 12px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">${lang === "en" ? "Frequently Asked Questions (FAQ)" : "采购常见问题（FAQ）"}</h2>
+  <h2 style="margin:0 0 12px;font-size:16px;font-weight:600;color:#0f172a;border-left:3px solid #3989ff;padding-left:10px;">采购选型常见问题（FAQ）</h2>
   ${faqs
     .map(
       (item) => `
@@ -1099,7 +1076,14 @@ export function generateProductDetail({
   `.trim());
 
   const html = blocks.join("\n");
-  const placeholderCount = countPlaceholders(html, summary);
+  const suggestedRefines = buildDynamicRefineChips({
+    productName: safeName,
+    summary,
+    html,
+    hasDelivery: mergedDeliveryFacts.length > 0,
+    hasAttachments: structured.attachments.length > 0,
+    hasSpecTable,
+  });
 
   return {
     title: generatedTitle,
@@ -1107,89 +1091,119 @@ export function generateProductDetail({
     html,
     industryName: effectiveIndustry,
     keptImageCount: existingImages.length,
-    uploadedImageCount: resolvedUploadedImages.length,
-    optimizedAltCount: existingImages.filter((i) => i.altOptimized).length,
+    uploadedImageCount: imageItems.filter((i) => !i.fromOriginal).length,
+    structuredFieldsCount: structured.count,
+    attachmentCount: structured.attachments.length,
     keptQualifiedModules,
-    placeholderCount,
+    suggestedRefines,
     webSearchFallback,
     primaryLanguage: lang,
   };
 }
 
 /**
- * 底部整稿对话微调（基于弹窗编辑器最新 HTML 与摘要进行整篇调整，严格保留原图与 L1/L2 事实）
+ * 底部整稿对话微调（方案 B：承接最新手改 + 不丢原图 + 同轮刷新 suggestedRefines）
  */
-export function refineWholeDraft({ currentHtml, currentSummary, instruction, productName }) {
+export function refineWholeDraft({
+  currentHtml,
+  currentSummary,
+  instruction,
+  productName,
+  usedInstructions = [],
+}) {
   const cmd = String(instruction || "").trim();
   if (!cmd || typeof DOMParser === "undefined") {
-    return { html: currentHtml, summary: currentSummary, note: "未检测到微调指令" };
+    return {
+      html: currentHtml,
+      summary: currentSummary,
+      note: "未检测到微调指令",
+      suggestedRefines: buildDynamicRefineChips({ productName, summary: currentSummary, html: currentHtml }),
+    };
   }
 
   const doc = new DOMParser().parseFromString(currentHtml || "", "text/html");
   let nextSummary = currentSummary || "";
   let note = `已按「${cmd}」完成整稿微调`;
 
-  if (/精简|简短|压缩|简洁/.test(cmd)) {
+  if (/精简|简短|压缩|简洁|干货/.test(cmd)) {
     doc.querySelectorAll("p").forEach((p) => {
-      if (p.querySelector("[data-pdp-placeholder='1']")) return;
       const text = p.textContent || "";
-      if (text.length > 90) {
+      if (text.length > 86) {
         const parts = text.split("。").filter(Boolean);
         if (parts.length > 1) p.textContent = `${parts[0]}。`;
       }
     });
-    if (nextSummary.length > 88) {
-      nextSummary = `${nextSummary.slice(0, 86).replace(/[，、；：]$/, "")}。`;
+    if (nextSummary.length > 86) {
+      nextSummary = `${nextSummary.slice(0, 84).replace(/[，、；：]$/, "")}。`;
     }
-    note = "已精简全文描述段落，保留核心参数表、图片与占位项";
-  } else if (/表格|对比/.test(cmd)) {
+    note = "已精简冗余表述，保留核心参数、选型边界与全部配图";
+  } else if (/表格|对比|选型/.test(cmd)) {
     const table = doc.querySelector("table");
     if (table) {
       const headRow = table.querySelector("thead tr");
       if (headRow && headRow.children.length === 2) {
         const th = doc.createElement("th");
         th.setAttribute("style", "border:1px solid #e2e8f0;padding:8px 12px;text-align:left;color:#0f172a;");
-        th.textContent = "选型核验提示";
+        th.textContent = "工况选型提示";
         headRow.appendChild(th);
         table.querySelectorAll("tbody tr").forEach((tr) => {
           const td = doc.createElement("td");
           td.setAttribute("style", "border:1px solid #e2e8f0;padding:8px 12px;color:#64748b;");
-          td.textContent = "按工程图纸与工况核对";
+          td.textContent = "结合图纸与腐蚀/负载工况核对";
           tr.appendChild(td);
         });
       }
     }
-    note = "已将核心参数优化为三列选型对比表格，原有事实与图片保持不变";
-  } else if (/技术|专业|工程/.test(cmd)) {
+    note = "已补充工况选型对比列，原有参数与图片保持不变";
+  } else if (/概述|交期|现货|写进/.test(cmd)) {
+    const quoteMatch = cmd.match(/「([^」]+)」/);
+    const snippet = quoteMatch ? quoteMatch[1] : "常规现货快速交付";
+    if (!nextSummary.includes(snippet)) {
+      nextSummary = nextSummary.replace(/。$/, `，${snippet}。`).slice(0, 128);
+    }
+    note = `已将「${snippet}」前置融入产品概述`;
+  } else if (/专业|工程师|口吻|防松|防腐|密封|配比/.test(cmd)) {
     doc.querySelectorAll("h2").forEach((h2) => {
-      if (h2.textContent?.includes("核心概述")) h2.textContent = "工程定位与技术概要";
-      if (h2.textContent?.includes("应用场景")) h2.textContent = "典型工况匹配与工程应用方案";
+      if (h2.textContent?.includes("核心概述")) h2.textContent = "产品工程定位与概要";
     });
     if (!nextSummary.includes("工程选型")) {
-      nextSummary = nextSummary.replace(/。$/, "，符合 B2B 工程选型技术规范。").slice(0, 128);
+      nextSummary = nextSummary.replace(/。$/, "，便于工程选型快速核验。").slice(0, 128);
     }
-    note = "已调整全文表达为偏技术工程专业口径";
+    note = `已按「${cmd}」强化技术与工程表达`;
   } else if (/FAQ|问答|问题/.test(cmd)) {
     const sections = doc.querySelectorAll("section");
     const lastSec = sections[sections.length - 1];
     if (lastSec && lastSec.textContent?.includes("FAQ")) {
       const card = doc.createElement("div");
       card.setAttribute("style", "margin:0;padding:12px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;");
-      card.innerHTML = `<div style="font-weight:600;color:#0f172a;margin-bottom:4px;font-size:14px;">Q：采购 ${escapeHtml(productName || "本产品")} 时能否先寄送样品或技术资料？</div><div style="color:#475569;font-size:13px;line-height:1.7;">支持常规规格打样确认及配套技术说明核验，具体样品安排请结合项目需求对接商务人员。</div>`;
+      card.innerHTML = `<div style="font-weight:600;color:#0f172a;margin-bottom:4px;font-size:14px;">Q：采购 ${escapeHtml(productName || "本产品")} 前是否支持先拿样测试？</div><div style="color:#475569;font-size:13px;line-height:1.7;">支持常规规格寄样确认及配套技术资料核验，具体样品安排可结合项目用量对接确认。</div>`;
       lastSec.appendChild(card);
     }
-    note = "已补充 1 组 B2B 采购高频选型 FAQ，其余内容与手改部分已保留";
+    note = "已补充采购选型 FAQ，其余内容与手改部分保持不变";
   } else {
     const firstP = doc.querySelector("section p");
     if (firstP && !firstP.textContent?.includes(cmd)) {
-      firstP.textContent = `${firstP.textContent}（已按指令优化重点：${cmd}）`;
+      firstP.textContent = `${firstP.textContent}（已结合要求强化：${cmd}）`;
     }
-    note = `已基于当前最新内容完成整稿微调（指令：${cmd}）`;
+    note = `已完成整稿微调（${cmd}）`;
   }
 
+  const nextHtml = doc.body.innerHTML;
+  const nextUsed = [...usedInstructions, ...cmd.split(/[；;]/).map((s) => s.trim()).filter(Boolean)];
+  const suggestedRefines = buildDynamicRefineChips({
+    productName,
+    summary: nextSummary,
+    html: nextHtml,
+    hasDelivery: /发货|发运|交期|现货|质保/.test(nextHtml),
+    hasAttachments: /技术资料与附件/.test(nextHtml),
+    hasSpecTable: /<table/.test(nextHtml),
+    usedInstructions: nextUsed,
+  });
+
   return {
-    html: doc.body.innerHTML,
+    html: nextHtml,
     summary: nextSummary,
     note,
+    suggestedRefines,
   };
 }

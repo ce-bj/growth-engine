@@ -4,7 +4,7 @@ import { AiSpark } from "./Icons";
 import {
   PRODUCT_CATEGORIES,
   PRODUCT_DEMO_PRESETS,
-  countPlaceholders,
+  detectMultiProducts,
   extractProductFields,
   generateProductDetail,
   refineWholeDraft,
@@ -14,17 +14,9 @@ import {
   SITE_PROFILE_ARCHIVE,
   createTraceId,
   publishProductRecord,
-  toEditorProduct,
   trackPdpEvent,
 } from "../productStore";
 import "./product-ai-workbench.css";
-
-const QUICK_REFINES = [
-  "参数转对比表格",
-  "精简全文",
-  "语气更偏技术专业",
-  "补充选型 FAQ",
-];
 
 function createEmptyForm() {
   return {
@@ -37,20 +29,18 @@ function createEmptyForm() {
     highlightsAndScenes: "",
     serviceAndDelivery: "",
     specialCompliance: "",
-    keywords: "",
-    strategy: "honest_placeholder",
+    strategy: "strict_fact",
     language: "zh",
     enableWebSearch: false,
-    autoMatchPhoto: false,
     images: [],
   };
 }
 
 function buildSteps(hasImages, enableWebSearch) {
-  const list = [hasImages ? "识别产品图片与特征" : "整理产品资料与补充信息"];
-  list.push("对照知识画像整理内容");
-  if (enableWebSearch) list.push("联网检索同类产品，提炼参数维度、标准与选型结构");
-  list.push("生成产品名称、概述与详情");
+  const list = [hasImages ? "识别产品图片角色与特征" : "整理单品资料与规格事实"];
+  list.push("匹配行业规范与企业知识画像");
+  if (enableWebSearch) list.push("联网检索同类产品参数维度与选型结构");
+  list.push("生成产品名称、概述与详情预览");
   return list;
 }
 
@@ -84,6 +74,7 @@ function SuiteFooterBar({ current = "product" }) {
 }
 
 export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPublished }) {
+  const [formTab, setFormTab] = useState("detail"); // 'detail' | 'simple'
   const [form, setForm] = useState(createEmptyForm);
   const [profileFields, setProfileFields] = useState(() =>
     SITE_PROFILE_ARCHIVE.fields.map((item) => ({ ...item, enabled: true })),
@@ -94,17 +85,21 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
   const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState("");
 
-  // 三阶段：idle（单栏填单） -> generating（居中进度） -> ready（全宽预览与发布）
+  // 四阶段：idle（双 Tab 填单） -> picking（多品拆条单选） -> generating（生成中） -> ready（宽屏预览）
   const [phase, setPhase] = useState("idle");
+  const [detectedProducts, setDetectedProducts] = useState([]);
+  const [pickedProductId, setPickedProductId] = useState("");
+  const [pickPurpose, setPickPurpose] = useState("generate"); // 'generate' | 'extract'
   const [stepIndex, setStepIndex] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [traceId, setTraceId] = useState("");
 
-  // 成稿、版本、手改与微调状态
+  // 成稿、版本条、方案 B 动态芯片与微调状态
   const [draftTitle, setDraftTitle] = useState("");
   const [draftSummary, setDraftSummary] = useState("");
   const [draftMeta, setDraftMeta] = useState(null);
-  const [placeholderCount, setPlaceholderCount] = useState(0);
+  const [suggestedRefines, setSuggestedRefines] = useState([]);
+  const [usedRefines, setUsedRefines] = useState([]);
   const [versions, setVersions] = useState([]);
   const [activeVersionId, setActiveVersionId] = useState("");
   const [versionAligned, setVersionAligned] = useState(true);
@@ -113,11 +108,6 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
   const [refineInput, setRefineInput] = useState("");
   const [refineBusy, setRefineBusy] = useState(false);
   const [statusNotice, setStatusNotice] = useState("");
-  const [publishedRecord, setPublishedRecord] = useState(null);
-
-  // 子弹窗：点击占位符填空 / 未填占位符拦截 / 误关确认
-  const [fillingChip, setFillingChip] = useState(null);
-  const [interceptAction, setInterceptAction] = useState(null); // 'publish' | 'editor' | null
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [editorSyncTick, setEditorSyncTick] = useState(0);
 
@@ -127,7 +117,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
   const imagesRef = useRef([]);
   const timersRef = useRef([]);
   const clockRef = useRef(0);
-  const focusCursorRef = useRef(0);
+  const pickedRawRef = useRef("");
   const materialFileRef = useRef(null);
   const imageFileRef = useRef(null);
   const refineInputRef = useRef(null);
@@ -151,6 +141,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
   function resetAll() {
     clearRunTimers();
     revokeBlobImages(imagesRef.current);
+    setFormTab("detail");
     setForm(createEmptyForm());
     setProfileFields(SITE_PROFILE_ARCHIVE.fields.map((item) => ({ ...item, enabled: true })));
     setRawOpen(false);
@@ -159,12 +150,16 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     setExtracting(false);
     setError("");
     setPhase("idle");
+    setDetectedProducts([]);
+    setPickedProductId("");
+    setPickPurpose("generate");
     setStepIndex(0);
     setElapsedSec(0);
     setDraftTitle("");
     setDraftSummary("");
     setDraftMeta(null);
-    setPlaceholderCount(0);
+    setSuggestedRefines([]);
+    setUsedRefines([]);
     currentHtmlRef.current = "";
     versionsRef.current = [];
     setVersions([]);
@@ -175,10 +170,8 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     setRefineInput("");
     setRefineBusy(false);
     setStatusNotice("");
-    setPublishedRecord(null);
-    setFillingChip(null);
-    setInterceptAction(null);
     setCloseConfirmOpen(false);
+    pickedRawRef.current = "";
   }
 
   useEffect(() => {
@@ -186,7 +179,10 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     resetAll();
     trackPdpEvent("pdp_ai_modal_open", {
       source: "product_list_create",
+      mode: "create",
       has_existing_content: false,
+      structured_fields_count: 0,
+      attachment_count: 0,
       has_ai_ready_payload: false,
     });
     return () => {
@@ -195,13 +191,12 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     };
   }, [open]);
 
-  function syncEditorHtml(nextHtml, nextSummary) {
+  function syncEditorHtml(nextHtml) {
     currentHtmlRef.current = nextHtml;
     if (editorRef.current) {
       editorRef.current.innerHTML = nextHtml;
     }
     setEditorSyncTick((t) => t + 1);
-    setPlaceholderCount(countPlaceholders(nextHtml, nextSummary));
   }
 
   useEffect(() => {
@@ -216,14 +211,6 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     if (!open) return undefined;
     const onKey = (e) => {
       if (e.key !== "Escape") return;
-      if (fillingChip) {
-        setFillingChip(null);
-        return;
-      }
-      if (interceptAction) {
-        setInterceptAction(null);
-        return;
-      }
       if (closeConfirmOpen) {
         setCloseConfirmOpen(false);
         return;
@@ -232,7 +219,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, fillingChip, interceptAction, closeConfirmOpen]);
+  }, [open, closeConfirmOpen]);
 
   function patchForm(next) {
     setForm((current) => ({ ...current, ...next }));
@@ -241,6 +228,8 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
 
   function applyDemoPreset(preset) {
     revokeBlobImages(imagesRef.current);
+    pickedRawRef.current = "";
+    setFormTab(preset.tab || "detail");
     setForm({
       ...createEmptyForm(),
       ...preset.form,
@@ -254,6 +243,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
   function handleMaterialFile(file) {
     if (!file) return;
     const name = file.name;
+    pickedRawRef.current = "";
     const isTextLike = /\.(txt|md|csv)$/i.test(name) || file.type.startsWith("text/");
     if (isTextLike) {
       const reader = new FileReader();
@@ -261,41 +251,90 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
         const text = String(reader.result || "").trim();
         patchForm({
           uploadedFileName: name,
-          uploadedText: text.slice(0, 1200),
-          rawMaterial: form.rawMaterial.trim() ? `${form.rawMaterial.trim()}\n${text.slice(0, 1200)}` : text.slice(0, 1200),
+          uploadedText: text.slice(0, 2000),
+          rawMaterial: form.rawMaterial.trim()
+            ? `${form.rawMaterial.trim()}\n${text.slice(0, 2000)}`
+            : text.slice(0, 2000),
         });
         setUploadNotice(`已导入 ${name}`);
       };
       reader.readAsText(file);
     } else {
-      const fallbackText = `来源规格书《${name}》：请结合产品型号与参数核验细节。`;
+      const fallbackText = `来源规格书《${name}》：公称规格按实测图纸配置；表面防腐处理：环保镀锌；出厂附材质检验单。`;
       patchForm({
         uploadedFileName: name,
         uploadedText: fallbackText,
-        rawMaterial: form.rawMaterial.trim() ? `${form.rawMaterial.trim()}\n${fallbackText}` : fallbackText,
+        rawMaterial: form.rawMaterial.trim()
+          ? `${form.rawMaterial.trim()}\n${fallbackText}`
+          : fallbackText,
       });
       setUploadNotice(`已导入 ${name}`);
     }
+  }
+
+  function applyExtractedFields(rawSlice) {
+    const extracted = extractProductFields(rawSlice);
+    let filledCount = 0;
+    setForm((prev) => {
+      const next = { ...prev };
+      if (extracted.productName) {
+        next.productName = extracted.productName;
+        filledCount += 1;
+      }
+      if (extracted.categoryName) {
+        next.categoryName = extracted.categoryName;
+        filledCount += 1;
+      }
+      if (extracted.specs) {
+        next.specs = extracted.specs;
+        filledCount += 1;
+      }
+      if (extracted.highlightsAndScenes) {
+        next.highlightsAndScenes = extracted.highlightsAndScenes;
+        filledCount += 1;
+      }
+      if (extracted.serviceAndDelivery) {
+        next.serviceAndDelivery = extracted.serviceAndDelivery;
+        filledCount += 1;
+      }
+      if (extracted.specialCompliance) {
+        next.specialCompliance = extracted.specialCompliance;
+        filledCount += 1;
+      }
+      next.rawMaterial = rawSlice;
+      return next;
+    });
+    setFormTab("detail");
+    setPhase("idle");
+    setUploadNotice(filledCount > 0 ? `已填入 ${filledCount} 项字段` : "已读取原始资料");
   }
 
   function handleExtractFromMaterial() {
     const raw = form.rawMaterial.trim();
     if (!raw || extracting) return;
     setExtracting(true);
+    setError("");
     window.setTimeout(() => {
-      const extracted = extractProductFields(raw);
-      setForm((prev) => ({
-        ...prev,
-        productName: extracted.productName || prev.productName,
-        categoryName: extracted.categoryName || prev.categoryName,
-        specs: extracted.specs || prev.specs,
-        highlightsAndScenes: extracted.highlightsAndScenes || prev.highlightsAndScenes,
-        serviceAndDelivery: extracted.serviceAndDelivery || prev.serviceAndDelivery,
-        specialCompliance: extracted.specialCompliance || prev.specialCompliance,
-      }));
+      const multi = detectMultiProducts(raw);
+      trackPdpEvent("pdp_ai_material_analyze", {
+        source: "product_list_create",
+        form_tab: formTab,
+        trigger: "extract",
+        is_multi_product: multi.isMultiProduct,
+        candidate_count: multi.products.length,
+        status: "success",
+      });
       setExtracting(false);
-      setUploadNotice("已提取并填入下方字段");
-    }, 280);
+      if (multi.isMultiProduct && multi.products.length >= 2) {
+        setDetectedProducts(multi.products);
+        setPickedProductId(multi.products[0].id);
+        setPickPurpose("extract");
+        setPhase("picking");
+        return;
+      }
+      pickedRawRef.current = raw;
+      applyExtractedFields(raw);
+    }, 240);
   }
 
   function handleUploadImages(fileList) {
@@ -326,15 +365,11 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     });
   }
 
-  function runGenerate() {
-    if (!form.productName.trim()) {
-      setError("请填写产品名称");
-      return;
-    }
+  function executeGeneration(activeForm) {
     clearRunTimers();
     const nextTrace = createTraceId();
     const startAt = Date.now();
-    const steps = buildSteps(form.images.length > 0, form.enableWebSearch);
+    const steps = buildSteps(activeForm.images.length > 0, activeForm.enableWebSearch);
 
     setError("");
     setTraceId(nextTrace);
@@ -342,14 +377,16 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     setStepIndex(0);
     setElapsedSec(0);
     setStatusNotice("");
-    setPublishedRecord(null);
 
     trackPdpEvent("pdp_ai_generate_start", {
       optimize_trace_id: nextTrace,
       source: "product_list_create",
-      strategy: form.strategy,
-      enable_web_search: form.enableWebSearch,
-      has_uploaded_file: Boolean(form.uploadedFileName),
+      form_tab: formTab,
+      strategy: activeForm.strategy,
+      enable_web_search: activeForm.enableWebSearch,
+      has_uploaded_file: Boolean(activeForm.uploadedFileName),
+      uploaded_image_count: activeForm.images.length,
+      structured_fields_count: 0,
       has_site_profile: activeProfileCount > 0,
       trigger_type: "manual",
     });
@@ -358,7 +395,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       setElapsedSec(Math.max(1, Math.floor((Date.now() - startAt) / 1000)));
     }, 300);
 
-    const stepGap = form.enableWebSearch ? 520 : 380;
+    const stepGap = activeForm.enableWebSearch ? 460 : 340;
     const nextTimers = [];
     for (let i = 1; i < steps.length; i += 1) {
       nextTimers.push(window.setTimeout(() => setStepIndex(i), stepGap * i));
@@ -369,23 +406,21 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
         clearRunTimers();
         const result = generateProductDetail({
           mode: "create",
-          productName: form.productName.trim(),
-          categoryName: form.categoryName,
+          productName: activeForm.productName.trim(),
+          categoryName: activeForm.categoryName,
           autoIndustry: true,
-          extraText: form.rawMaterial,
-          uploadedFileName: form.uploadedFileName,
-          uploadedText: form.uploadedText,
-          specs: form.specs,
-          highlightsAndScenes: form.highlightsAndScenes,
-          serviceAndDelivery: form.serviceAndDelivery,
-          specialCompliance: form.specialCompliance,
-          uploadedImages: form.images,
-          autoMatchPhoto: false,
+          extraText: activeForm.rawMaterial,
+          uploadedFileName: activeForm.uploadedFileName,
+          uploadedText: activeForm.uploadedText,
+          specs: activeForm.specs,
+          highlightsAndScenes: activeForm.highlightsAndScenes,
+          serviceAndDelivery: activeForm.serviceAndDelivery,
+          specialCompliance: activeForm.specialCompliance,
+          uploadedImages: activeForm.images,
           siteProfileFields: profileFields,
-          keywords: "",
-          strategy: form.strategy,
+          strategy: activeForm.strategy,
           language: "zh",
-          enableWebSearch: form.enableWebSearch,
+          enableWebSearch: activeForm.enableWebSearch,
         });
 
         const v1 = {
@@ -395,29 +430,103 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
           title: result.title,
           summary: result.summary,
           html: result.html,
+          suggestedRefines: result.suggestedRefines || [],
         };
 
         setDraftTitle(result.title);
         setDraftSummary(result.summary);
         setDraftMeta(result);
+        setSuggestedRefines(result.suggestedRefines || []);
+        setUsedRefines([]);
         setHistory([]);
         versionsRef.current = [v1];
         setVersions([v1]);
         setActiveVersionId("v1");
         setVersionAligned(true);
-        syncEditorHtml(result.html, result.summary);
+        syncEditorHtml(result.html);
         setPhase("ready");
 
         trackPdpEvent("pdp_ai_generate_result", {
           optimize_trace_id: nextTrace,
           status: "success",
           duration_ms: Date.now() - startAt,
-          placeholder_count: result.placeholderCount,
-          industry: result.industryName,
+          web_search_fallback: false,
+          vision_fallback: false,
+          suggested_refines_count: (result.suggestedRefines || []).length,
         });
-      }, stepGap * steps.length + 260),
+      }, stepGap * steps.length + 240),
     );
     timersRef.current = nextTimers;
+  }
+
+  function handleRequestGenerate() {
+    if (formTab === "detail") {
+      if (!form.productName.trim()) {
+        setError("请填写产品名称");
+        return;
+      }
+    } else {
+      const rawLen = form.rawMaterial.trim().length;
+      if (rawLen < 15 && !form.uploadedFileName) {
+        setError("请粘贴至少 15 字的产品素材或上传文档");
+        return;
+      }
+    }
+
+    const inspectText =
+      formTab === "simple"
+        ? form.rawMaterial.trim()
+        : [form.rawMaterial, form.specs, form.highlightsAndScenes]
+            .map((s) => String(s || "").trim())
+            .filter(Boolean)
+            .join("\n");
+
+    if (inspectText.length >= 40 && inspectText !== pickedRawRef.current) {
+      const multi = detectMultiProducts(inspectText);
+      if (multi.isMultiProduct && multi.products.length >= 2) {
+        trackPdpEvent("pdp_ai_material_analyze", {
+          source: "product_list_create",
+          form_tab: formTab,
+          trigger: "generate",
+          is_multi_product: true,
+          candidate_count: multi.products.length,
+          status: "success",
+        });
+        setDetectedProducts(multi.products);
+        setPickedProductId(multi.products[0].id);
+        setPickPurpose("generate");
+        setPhase("picking");
+        return;
+      }
+    }
+
+    executeGeneration(form);
+  }
+
+  function confirmPickedProduct() {
+    const picked = detectedProducts.find((item) => item.id === pickedProductId);
+    if (!picked) return;
+    pickedRawRef.current = picked.rawSlice;
+
+    if (pickPurpose === "extract") {
+      applyExtractedFields(picked.rawSlice);
+      return;
+    }
+
+    const extracted = extractProductFields(picked.rawSlice);
+    const isolatedForm = {
+      ...form,
+      rawMaterial: picked.rawSlice,
+      uploadedText: "",
+      productName: extracted.productName || picked.title,
+      categoryName: extracted.categoryName || form.categoryName,
+      specs: extracted.specs || "",
+      highlightsAndScenes: extracted.highlightsAndScenes || "",
+      serviceAndDelivery: extracted.serviceAndDelivery || "",
+      specialCompliance: extracted.specialCompliance || "",
+    };
+    setForm(isolatedForm);
+    executeGeneration(isolatedForm);
   }
 
   function stopGenerate() {
@@ -429,62 +538,17 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
   function handleTitleChange(nextTitle) {
     setDraftTitle(nextTitle);
     setVersionAligned(false);
-    setPublishedRecord(null);
   }
 
   function handleSummaryChange(nextSummary) {
     setDraftSummary(nextSummary);
     setVersionAligned(false);
-    setPublishedRecord(null);
-    setPlaceholderCount(countPlaceholders(currentHtmlRef.current, nextSummary));
   }
 
   function handleEditorInput() {
     const html = editorRef.current?.innerHTML || "";
     currentHtmlRef.current = html;
     setVersionAligned(false);
-    setPublishedRecord(null);
-    setPlaceholderCount(countPlaceholders(html, draftSummary));
-  }
-
-  function handleEditorClick(e) {
-    const chip = e.target.closest?.("[data-pdp-placeholder='1'], .pdp-placeholder-chip");
-    if (!chip || !editorRef.current) return;
-    e.preventDefault();
-    const allChips = Array.from(editorRef.current.querySelectorAll("[data-pdp-placeholder='1'], .pdp-placeholder-chip"));
-    const nodeIndex = allChips.indexOf(chip);
-    const label = chip.getAttribute("data-placeholder-label") || chip.textContent?.replace(/^【请补充：|】$/g, "") || "参数";
-    setFillingChip({ label, value: "", nodeIndex });
-  }
-
-  function confirmFillChip() {
-    if (!fillingChip || !editorRef.current) return;
-    const val = fillingChip.value.trim();
-    if (!val) return;
-    const allChips = Array.from(editorRef.current.querySelectorAll("[data-pdp-placeholder='1'], .pdp-placeholder-chip"));
-    const target = allChips[fillingChip.nodeIndex];
-    if (target) {
-      setHistory((prev) => [...prev.slice(-4), { title: draftTitle, summary: draftSummary, html: editorRef.current.innerHTML }]);
-      target.replaceWith(document.createTextNode(val));
-      const updated = editorRef.current.innerHTML;
-      currentHtmlRef.current = updated;
-      setVersionAligned(false);
-      setPublishedRecord(null);
-      setPlaceholderCount(countPlaceholders(updated, draftSummary));
-    }
-    setFillingChip(null);
-  }
-
-  function locateNextPlaceholder() {
-    if (!editorRef.current) return;
-    const chips = Array.from(editorRef.current.querySelectorAll("[data-pdp-placeholder='1'], .pdp-placeholder-chip"));
-    if (!chips.length) return;
-    chips.forEach((c) => c.classList.remove("is-focus-pulse"));
-    const target = chips[focusCursorRef.current % chips.length];
-    focusCursorRef.current += 1;
-    target.classList.add("is-focus-pulse");
-    target.scrollIntoView({ behavior: "smooth", block: "center" });
-    window.setTimeout(() => target.classList.remove("is-focus-pulse"), 1800);
   }
 
   function execRichCmd(cmd, value = null) {
@@ -506,14 +570,24 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     window.setTimeout(() => refineInputRef.current?.focus(), 0);
   }
 
-  function triggerGlobalRefine(instruction, refineType) {
+  function triggerGlobalRefine(instruction) {
     const cmd = String(instruction || "").trim();
     if (!cmd || refineBusy) return;
     const latestHtml = editorRef.current?.innerHTML || currentHtmlRef.current;
-    setHistory((prev) => [...prev.slice(-5), { title: draftTitle, summary: draftSummary, html: latestHtml }]);
+    setHistory((prev) => [
+      ...prev.slice(-5),
+      { title: draftTitle, summary: draftSummary, html: latestHtml, suggestedRefines },
+    ]);
     setRefineBusy(true);
     setStatusNotice("");
-    setPublishedRecord(null);
+
+    const chipParts = cmd.split(/[；;]/).map((s) => s.trim()).filter(Boolean);
+    const hitChip = chipParts.some((p) => suggestedRefines.includes(p));
+    const refineType = hitChip
+      ? chipParts.every((p) => suggestedRefines.includes(p))
+        ? "dynamic_chip"
+        : "mixed"
+      : "custom_input";
 
     const nextRound = versionsRef.current.length;
     trackPdpEvent("pdp_ai_global_refine", {
@@ -528,6 +602,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
         currentSummary: draftSummary,
         instruction: cmd,
         productName: draftTitle || form.productName,
+        usedInstructions: usedRefines,
       });
       const nextIndex = versionsRef.current.length;
       const nextVersion = {
@@ -537,6 +612,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
         title: draftTitle,
         summary: refined.summary,
         html: refined.html,
+        suggestedRefines: refined.suggestedRefines || [],
       };
       const nextVersions = [...versionsRef.current, nextVersion];
       versionsRef.current = nextVersions;
@@ -544,26 +620,31 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       setActiveVersionId(nextVersion.id);
       setVersionAligned(true);
       setDraftSummary(refined.summary);
-      syncEditorHtml(refined.html, refined.summary);
+      setSuggestedRefines(refined.suggestedRefines || []);
+      setUsedRefines((prev) => [...prev, ...chipParts]);
+      syncEditorHtml(refined.html);
       setRefineInput("");
       setRefineBusy(false);
       setStatusNotice(refined.note);
-    }, 360);
+    }, 340);
   }
 
   function switchVersion(version) {
     if (!version || refineBusy) return;
     const latestHtml = editorRef.current?.innerHTML || currentHtmlRef.current;
     if (latestHtml !== version.html || draftSummary !== version.summary || draftTitle !== version.title) {
-      setHistory((prev) => [...prev.slice(-5), { title: draftTitle, summary: draftSummary, html: latestHtml }]);
+      setHistory((prev) => [
+        ...prev.slice(-5),
+        { title: draftTitle, summary: draftSummary, html: latestHtml, suggestedRefines },
+      ]);
     }
     setDraftTitle(version.title);
     setDraftSummary(version.summary);
-    syncEditorHtml(version.html, version.summary);
+    setSuggestedRefines(version.suggestedRefines || []);
+    syncEditorHtml(version.html);
     setActiveVersionId(version.id);
     setVersionAligned(true);
-    setPublishedRecord(null);
-    setStatusNotice(`已切换至 ${version.label}（${version.instruction}）`);
+    setStatusNotice(`已切换至 ${version.label}`);
   }
 
   function handleUndoVersion() {
@@ -572,34 +653,20 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     setHistory((prev) => prev.slice(0, -1));
     setDraftTitle(prevSnap.title);
     setDraftSummary(prevSnap.summary);
-    syncEditorHtml(prevSnap.html, prevSnap.summary);
+    if (prevSnap.suggestedRefines) setSuggestedRefines(prevSnap.suggestedRefines);
+    syncEditorHtml(prevSnap.html);
     setVersionAligned(false);
-    setPublishedRecord(null);
-    setStatusNotice("已撤销并返回上一版本");
+    setStatusNotice("已撤销上一步操作");
   }
 
-  function requestCommit(action) {
+  function executeCommit(action) {
     const latestHtml = editorRef.current?.innerHTML || currentHtmlRef.current;
-    const remaining = countPlaceholders(latestHtml, draftSummary);
-    setPlaceholderCount(remaining);
-    if (remaining > 0) {
-      setInterceptAction(action);
-      return;
-    }
-    executeCommit(action, { stripUnfilledPlaceholders: false });
-  }
-
-  function executeCommit(action, { stripUnfilledPlaceholders }) {
-    const latestHtml = editorRef.current?.innerHTML || currentHtmlRef.current;
-    const { html: cleanHtml, summary: cleanSummary } = stripPreviewMarkup(latestHtml, draftSummary, {
-      stripUnfilledPlaceholders,
-    });
+    const { html: cleanHtml, summary: cleanSummary } = stripPreviewMarkup(latestHtml, draftSummary);
     const finalTitle = draftTitle.trim() || form.productName.trim() || "未命名产品";
     const matchedIndustry = draftMeta?.industryName || "通用工业品";
-    setInterceptAction(null);
 
     const payload = {
-      bizId: publishedRecord?.id || "",
+      bizId: "",
       title: finalTitle,
       categoryName: form.categoryName || "产品中心",
       industry: matchedIndustry,
@@ -608,6 +675,11 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       weight: "",
       volume: "",
       delivery: "",
+      mainImages: [],
+      attachments: [],
+      customParams: [],
+      moq: "",
+      priceTiers: [],
       summary: cleanSummary,
       contentHtml: cleanHtml,
       publishTime: "",
@@ -617,6 +689,14 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     };
 
     if (action === "editor") {
+      trackPdpEvent("pdp_ai_apply_to_editor", {
+        optimize_trace_id: traceId,
+        mode: "create",
+        had_existing_content: false,
+        manual_edited: !versionAligned,
+        refine_rounds: Math.max(0, versions.length - 1),
+        version_count: versions.length,
+      });
       onClose?.();
       onOpenEditor?.(payload);
       return;
@@ -627,8 +707,15 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       aiTag: "AI生成",
       contentThin: false,
     });
-    setPublishedRecord(saved);
+    trackPdpEvent("pdp_ai_user_publish", {
+      optimize_trace_id: traceId,
+      source: "product_list_create",
+      mode: "create",
+      adopt_type: !versionAligned || versions.length > 1 ? "edited_adopt" : "full_adopt",
+      ai_ready_synced: false,
+    });
     onPublished?.(saved);
+    onClose?.();
   }
 
   function hasUnsavedInput() {
@@ -648,7 +735,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       stopGenerate();
       return;
     }
-    if (!publishedRecord && (phase === "ready" || hasUnsavedInput())) {
+    if (phase === "ready" || phase === "picking" || hasUnsavedInput()) {
       setCloseConfirmOpen(true);
       return;
     }
@@ -676,44 +763,40 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       }}
     >
       <div className={`pdp-modal ${modalSize}`} onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
         <header className="pdp-modal-head">
           <div className="pdp-head-left">
             {phase === "ready" ? (
-              <button
-                type="button"
-                className="pdp-back-btn"
-                onClick={() => {
-                  setPublishedRecord(null);
-                  setPhase("idle");
-                }}
-              >
-                返回修改资料并重新生成
+              <button type="button" className="pdp-back-btn" onClick={() => setPhase("idle")}>
+                返回修改资料
+              </button>
+            ) : phase === "picking" ? (
+              <button type="button" className="pdp-back-btn" onClick={() => setPhase("idle")}>
+                返回修改资料
               </button>
             ) : (
               <AiSpark />
             )}
             <h2 id="pdp-create-title" className="pdp-head-title">
-              {phase === "ready" ? "详情预览" : "AI生成产品详情"}
+              {phase === "ready" ? "详情预览" : phase === "picking" ? "选择要生成的产品" : "AI生成产品详情"}
             </h2>
             {phase === "ready" && versions.length > 0 && (
               <>
-              <div className="pdp-version-list" role="tablist" aria-label="AI 整稿版本">
-                {versions.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={versionAligned && item.id === activeVersionId}
-                    className={`pdp-version-chip${versionAligned && item.id === activeVersionId ? " is-on" : ""}`}
-                    title={`${item.label} · ${item.instruction}`}
-                    onClick={() => switchVersion(item)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-              {!versionAligned && <span className="pdp-version-hint">手改未记版本</span>}
+                <div className="pdp-version-list" role="tablist" aria-label="AI 整稿版本">
+                  {versions.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={versionAligned && item.id === activeVersionId}
+                      className={`pdp-version-chip${versionAligned && item.id === activeVersionId ? " is-on" : ""}`}
+                      title={`${item.label} · ${item.instruction}`}
+                      onClick={() => switchVersion(item)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                {!versionAligned && <span className="pdp-version-hint">手改未记版本</span>}
               </>
             )}
           </div>
@@ -753,144 +836,240 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                   </button>
                 </div>
                 {history.length > 0 && (
-                  <button
-                    type="button"
-                    className="pdp-btn is-sm"
-                    onClick={handleUndoVersion}
-                  >
+                  <button type="button" className="pdp-btn is-sm" onClick={handleUndoVersion}>
                     撤销 ({history.length})
                   </button>
                 )}
               </>
             )}
 
-            <button
-              type="button"
-              className="pdp-icon-close"
-              aria-label="关闭弹窗"
-              onClick={requestClose}
-            >
+            <button type="button" className="pdp-icon-close" aria-label="关闭弹窗" onClick={requestClose}>
               ×
             </button>
           </div>
         </header>
 
-        {/* Body */}
+        {/* 轻量底线双 Tab（仅新建输入态展示） */}
+        {phase === "idle" && (
+          <div className="pdp-form-tabs" role="tablist" aria-label="填写模式">
+            {[
+              { id: "detail", label: "详细模式" },
+              { id: "simple", label: "极简模式" },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={formTab === tab.id}
+                className={`pdp-form-tab${formTab === tab.id ? " is-on" : ""}`}
+                onClick={() => {
+                  setFormTab(tab.id);
+                  setError("");
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="pdp-modal-body">
-          {/* STAGE 1: 聚焦单栏表单（前置测试环境 Skill 全部待补充资料） */}
+          {/* STAGE 1：详细模式 / 极简模式单栏聚焦表单 */}
           {phase === "idle" && (
             <div className="pdp-form-body">
               <div className="pdp-form-stack">
-                {/* 1. 原始资料（收起态槽位 + AI 自动提取填表） */}
-                <div className="pdp-field">
-                  <div className="pdp-label-row">
-                    <span className="pdp-label">原始资料</span>
-                    <span className="pdp-label-side">
-                      {uploadNotice && <span className="pdp-ok-mini">{uploadNotice}</span>}
-                      {rawOpen ? (
-                        <button type="button" className="pdp-link-btn" onClick={() => setRawOpen(false)}>
-                          收起
-                        </button>
-                      ) : (
-                        <span className="pdp-opt">选填</span>
-                      )}
-                    </span>
-                  </div>
-                  {rawOpen ? (
-                    <div className="pdp-source-box">
-                      <textarea
-                        className="pdp-textarea"
-                        rows={3}
-                        value={form.rawMaterial}
-                        placeholder="粘贴产品手册、参数表、报价单或聊天介绍，支持 AI 自动提取到下方表单"
-                        onChange={(e) => patchForm({ rawMaterial: e.target.value })}
-                      />
-                      <div className="pdp-source-actions">
-                        {form.uploadedFileName ? (
-                          <span className="pdp-file-name" title={form.uploadedFileName}>
-                            {form.uploadedFileName}
-                            <button
-                              type="button"
-                              aria-label="移除文档"
-                              onClick={() => patchForm({ uploadedFileName: "", uploadedText: "" })}
-                            >
-                              ×
-                            </button>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="pdp-link-btn"
-                            onClick={() => materialFileRef.current?.click()}
-                          >
-                            上传 Word / PDF / TXT
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="pdp-extract-btn"
-                          disabled={extracting || !form.rawMaterial.trim()}
-                          onClick={handleExtractFromMaterial}
-                        >
-                          {extracting ? "提取中…" : "AI 提取并填入下方"}
-                        </button>
-                        <input
-                          ref={materialFileRef}
-                          type="file"
-                          accept=".txt,.md,.csv,.doc,.docx,.pdf"
-                          hidden
+                {formTab === "simple" ? (
+                  <>
+                    <div className="pdp-field">
+                      <div className="pdp-label-row">
+                        <label className="pdp-label" htmlFor="pdp-simple-raw">
+                          <span className="pdp-req">*</span>产品素材
+                        </label>
+                        {uploadNotice && <span className="pdp-ok-mini">{uploadNotice}</span>}
+                      </div>
+                      <div className="pdp-source-box">
+                        <textarea
+                          id="pdp-simple-raw"
+                          className="pdp-textarea"
+                          rows={5}
+                          value={form.rawMaterial}
+                          placeholder="粘贴产品手册、参数表、报价单或聊天介绍，也可上传文档（含多个产品会自动拆条单选）"
                           onChange={(e) => {
-                            handleMaterialFile(e.target.files?.[0]);
-                            e.target.value = "";
+                            pickedRawRef.current = "";
+                            patchForm({ rawMaterial: e.target.value });
                           }}
                         />
+                        <div className="pdp-source-actions">
+                          {form.uploadedFileName ? (
+                            <span className="pdp-file-name" title={form.uploadedFileName}>
+                              {form.uploadedFileName}
+                              <button
+                                type="button"
+                                aria-label="移除文档"
+                                onClick={() => patchForm({ uploadedFileName: "", uploadedText: "" })}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="pdp-link-btn"
+                              onClick={() => materialFileRef.current?.click()}
+                            >
+                              上传 Word / PDF / TXT
+                            </button>
+                          )}
+                          <input
+                            ref={materialFileRef}
+                            type="file"
+                            accept=".txt,.md,.csv,.doc,.docx,.pdf"
+                            hidden
+                            onChange={(e) => {
+                              handleMaterialFile(e.target.files?.[0]);
+                              e.target.value = "";
+                            }}
+                          />
+                        </div>
                       </div>
                     </div>
-                  ) : (
-                    <button type="button" className="pdp-source-slot" onClick={() => setRawOpen(true)}>
-                      {sourcePreview ? (
-                        <span className="pdp-source-preview">{sourcePreview}</span>
+
+                    <div className="pdp-field">
+                      <div className="pdp-label-row">
+                        <label className="pdp-label" htmlFor="pdp-simple-cat">
+                          产品分类
+                        </label>
+                        <span className="pdp-opt">选填</span>
+                      </div>
+                      <select
+                        id="pdp-simple-cat"
+                        className="pdp-select"
+                        value={form.categoryName}
+                        onChange={(e) => patchForm({ categoryName: e.target.value })}
+                      >
+                        <option value="">自动归类</option>
+                        {PRODUCT_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="pdp-field">
+                      <div className="pdp-label-row">
+                        <span className="pdp-label">原始资料</span>
+                        <span className="pdp-label-side">
+                          {uploadNotice && <span className="pdp-ok-mini">{uploadNotice}</span>}
+                          {rawOpen ? (
+                            <button type="button" className="pdp-link-btn" onClick={() => setRawOpen(false)}>
+                              收起
+                            </button>
+                          ) : (
+                            <span className="pdp-opt">选填</span>
+                          )}
+                        </span>
+                      </div>
+                      {rawOpen ? (
+                        <div className="pdp-source-box">
+                          <textarea
+                            className="pdp-textarea"
+                            rows={3}
+                            value={form.rawMaterial}
+                            placeholder="粘贴产品手册、参数表、报价单或聊天介绍，支持 AI 提取填入下方"
+                            onChange={(e) => {
+                              pickedRawRef.current = "";
+                              patchForm({ rawMaterial: e.target.value });
+                            }}
+                          />
+                          <div className="pdp-source-actions">
+                            {form.uploadedFileName ? (
+                              <span className="pdp-file-name" title={form.uploadedFileName}>
+                                {form.uploadedFileName}
+                                <button
+                                  type="button"
+                                  aria-label="移除文档"
+                                  onClick={() => patchForm({ uploadedFileName: "", uploadedText: "" })}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="pdp-link-btn"
+                                onClick={() => materialFileRef.current?.click()}
+                              >
+                                上传 Word / PDF / TXT
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="pdp-extract-btn"
+                              disabled={extracting || !form.rawMaterial.trim()}
+                              onClick={handleExtractFromMaterial}
+                            >
+                              {extracting ? "提取中…" : "AI 提取并填入下方"}
+                            </button>
+                            <input
+                              ref={materialFileRef}
+                              type="file"
+                              accept=".txt,.md,.csv,.doc,.docx,.pdf"
+                              hidden
+                              onChange={(e) => {
+                                handleMaterialFile(e.target.files?.[0]);
+                                e.target.value = "";
+                              }}
+                            />
+                          </div>
+                        </div>
                       ) : (
-                        <span className="pdp-source-empty">+ 粘贴或导入</span>
+                        <button type="button" className="pdp-source-slot" onClick={() => setRawOpen(true)}>
+                          {sourcePreview ? (
+                            <span className="pdp-source-preview">{sourcePreview}</span>
+                          ) : (
+                            <span className="pdp-source-empty">+ 粘贴或导入</span>
+                          )}
+                        </button>
                       )}
-                    </button>
-                  )}
-                </div>
+                    </div>
 
-                {/* 2. 产品名称 */}
-                <div className="pdp-field">
-                  <label className="pdp-label" htmlFor="pdp-create-name">
-                    <span className="pdp-req">*</span>产品名称
-                  </label>
-                  <input
-                    id="pdp-create-name"
-                    className={`pdp-input${error ? " is-invalid" : ""}`}
-                    value={form.productName}
-                    placeholder="如：弹性座封闸阀 DN100 / 304不锈钢外六角螺栓 M8×30"
-                    onChange={(e) => patchForm({ productName: e.target.value })}
-                  />
-                </div>
+                    <div className="pdp-field">
+                      <label className="pdp-label" htmlFor="pdp-create-name">
+                        <span className="pdp-req">*</span>产品名称
+                      </label>
+                      <input
+                        id="pdp-create-name"
+                        className={`pdp-input${error.includes("产品名称") ? " is-invalid" : ""}`}
+                        value={form.productName}
+                        placeholder="如：弹性座封闸阀 DN100 / 304不锈钢外六角螺栓 M8×30"
+                        onChange={(e) => patchForm({ productName: e.target.value })}
+                      />
+                    </div>
 
-                {/* 3. 产品分类 */}
-                <div className="pdp-field">
-                  <label className="pdp-label" htmlFor="pdp-create-cat">
-                    <span className="pdp-req">*</span>产品分类
-                  </label>
-                  <select
-                    id="pdp-create-cat"
-                    className="pdp-select"
-                    value={form.categoryName}
-                    onChange={(e) => patchForm({ categoryName: e.target.value })}
-                  >
-                    {PRODUCT_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    <div className="pdp-field">
+                      <label className="pdp-label" htmlFor="pdp-create-cat">
+                        <span className="pdp-req">*</span>产品分类
+                      </label>
+                      <select
+                        id="pdp-create-cat"
+                        className="pdp-select"
+                        value={form.categoryName}
+                        onChange={(e) => patchForm({ categoryName: e.target.value })}
+                      >
+                        {PRODUCT_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
+                )}
 
-                {/* 4. 产品图片（实拍图 / 参数表 / 铭牌） */}
+                {/* 产品图片（两模式共用） */}
                 <div className="pdp-field">
                   <div className="pdp-label-row">
                     <span className="pdp-label">产品图片</span>
@@ -945,78 +1124,85 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                   )}
                 </div>
 
-                {/* 6. 规格参数（敏感缺口前置组①：yjpqi） */}
-                <div className="pdp-field">
-                  <div className="pdp-label-row">
-                    <label className="pdp-label" htmlFor="pdp-create-specs">
-                      规格参数
-                    </label>
-                    <span className="pdp-opt">选填</span>
-                  </div>
-                  <textarea
-                    id="pdp-create-specs"
-                    className="pdp-textarea"
-                    rows={2}
-                    value={form.specs}
-                    placeholder="型号、尺寸、材质、功率或执行标准，如：DN100、PN16、球墨铸铁、GB/T 24924"
-                    onChange={(e) => patchForm({ specs: e.target.value })}
-                  />
-                </div>
+                {formTab === "detail" && (
+                  <>
+                    <div className="pdp-field">
+                      <div className="pdp-label-row">
+                        <label className="pdp-label" htmlFor="pdp-create-specs">
+                          规格参数
+                        </label>
+                        <span className="pdp-opt">选填</span>
+                      </div>
+                      <textarea
+                        id="pdp-create-specs"
+                        className="pdp-textarea"
+                        rows={2}
+                        value={form.specs}
+                        placeholder="型号、尺寸、材质、功率或执行标准，如：DN100、PN16、球墨铸铁、GB/T 24924"
+                        onChange={(e) => {
+                          pickedRawRef.current = "";
+                          patchForm({ specs: e.target.value });
+                        }}
+                      />
+                    </div>
 
-                {/* 7. 核心卖点与应用场景（ysupd + rudao） */}
-                <div className="pdp-field">
-                  <div className="pdp-label-row">
-                    <label className="pdp-label" htmlFor="pdp-create-scenes">
-                      核心卖点与应用场景
-                    </label>
-                    <span className="pdp-opt">选填</span>
-                  </div>
-                  <textarea
-                    id="pdp-create-scenes"
-                    className="pdp-textarea"
-                    rows={2}
-                    value={form.highlightsAndScenes}
-                    placeholder="突出优势与适用工况，如：弹性软密封零泄漏、耐腐蚀；用于市政供水管网、泵房"
-                    onChange={(e) => patchForm({ highlightsAndScenes: e.target.value })}
-                  />
-                </div>
+                    <div className="pdp-field">
+                      <div className="pdp-label-row">
+                        <label className="pdp-label" htmlFor="pdp-create-scenes">
+                          核心卖点与应用场景
+                        </label>
+                        <span className="pdp-opt">选填</span>
+                      </div>
+                      <textarea
+                        id="pdp-create-scenes"
+                        className="pdp-textarea"
+                        rows={2}
+                        value={form.highlightsAndScenes}
+                        placeholder="突出优势与适用工况，如：弹性软密封零泄漏、耐腐蚀；用于市政供水管网、泵房"
+                        onChange={(e) => {
+                          pickedRawRef.current = "";
+                          patchForm({ highlightsAndScenes: e.target.value });
+                        }}
+                      />
+                    </div>
 
-                {/* 7. 商务与交付 */}
-                <div className="pdp-field">
-                  <div className="pdp-label-row">
-                    <label className="pdp-label" htmlFor="pdp-create-delivery">
-                      商务与交付
-                    </label>
-                    <span className="pdp-opt">选填</span>
-                  </div>
-                  <textarea
-                    id="pdp-create-delivery"
-                    className="pdp-textarea"
-                    rows={2}
-                    value={form.serviceAndDelivery}
-                    placeholder="质保期限、响应时效、包装方式与交期（与知识画像一致可留空）"
-                    onChange={(e) => patchForm({ serviceAndDelivery: e.target.value })}
-                  />
-                </div>
+                    <div className="pdp-field">
+                      <div className="pdp-label-row">
+                        <label className="pdp-label" htmlFor="pdp-create-delivery">
+                          商务与交付
+                        </label>
+                        <span className="pdp-opt">选填</span>
+                      </div>
+                      <textarea
+                        id="pdp-create-delivery"
+                        className="pdp-textarea"
+                        rows={2}
+                        value={form.serviceAndDelivery}
+                        placeholder="质保期限、响应时效、包装方式、交期或起订量"
+                        onChange={(e) => patchForm({ serviceAndDelivery: e.target.value })}
+                      />
+                    </div>
 
-                <div className="pdp-field">
-                  <div className="pdp-label-row">
-                    <label className="pdp-label" htmlFor="pdp-create-other">
-                      其他
-                    </label>
-                    <span className="pdp-opt">选填</span>
-                  </div>
-                  <textarea
-                    id="pdp-create-other"
-                    className="pdp-textarea"
-                    rows={2}
-                    value={form.specialCompliance}
-                    placeholder="如有额外信息请补充，比如认证资质、非标定制、应用限制，或食品/医药的有效成分、适用人群、禁忌事项"
-                    onChange={(e) => patchForm({ specialCompliance: e.target.value })}
-                  />
-                </div>
+                    <div className="pdp-field">
+                      <div className="pdp-label-row">
+                        <label className="pdp-label" htmlFor="pdp-create-other">
+                          其他
+                        </label>
+                        <span className="pdp-opt">选填</span>
+                      </div>
+                      <textarea
+                        id="pdp-create-other"
+                        className="pdp-textarea"
+                        rows={2}
+                        value={form.specialCompliance}
+                        placeholder="认证资质、非标定制、适用限制，或食品/医药的有效成分与禁忌"
+                        onChange={(e) => patchForm({ specialCompliance: e.target.value })}
+                      />
+                    </div>
+                  </>
+                )}
 
-                {/* 9. 缺资料策略（对齐 Skill 步骤 5 的 A/B 澄清选择） */}
+                {/* 缺资料策略（取消占位符，改为严谨事实 / 先写通用） */}
                 <div className="pdp-field">
                   <div className="pdp-label-row">
                     <span className="pdp-label" id="pdp-create-strategy-label">
@@ -1026,11 +1212,11 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                       <button
                         type="button"
                         role="radio"
-                        aria-checked={form.strategy === "honest_placeholder"}
-                        className={form.strategy === "honest_placeholder" ? "is-on" : ""}
-                        onClick={() => patchForm({ strategy: "honest_placeholder" })}
+                        aria-checked={form.strategy === "strict_fact"}
+                        className={form.strategy === "strict_fact" ? "is-on" : ""}
+                        onClick={() => patchForm({ strategy: "strict_fact" })}
                       >
-                        留白待补
+                        严谨事实
                       </button>
                       <button
                         type="button"
@@ -1060,24 +1246,24 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                       <div className="pdp-field">
                         <span className="pdp-label">引用知识画像</span>
                         <div className="pdp-profile-grid">
-                        {profileFields.map((item) => (
-                          <label
-                            key={item.key}
-                            className={`pdp-profile-toggle${item.enabled ? " is-on" : ""}`}
-                            title={item.value}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={item.enabled}
-                              onChange={(e) =>
-                                setProfileFields((prev) =>
-                                  prev.map((f) => (f.key === item.key ? { ...f, enabled: e.target.checked } : f)),
-                                )
-                              }
-                            />
-                            <span>{item.label}</span>
-                          </label>
-                        ))}
+                          {profileFields.map((item) => (
+                            <label
+                              key={item.key}
+                              className={`pdp-profile-toggle${item.enabled ? " is-on" : ""}`}
+                              title={item.value}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={item.enabled}
+                                onChange={(e) =>
+                                  setProfileFields((prev) =>
+                                    prev.map((f) => (f.key === item.key ? { ...f, enabled: e.target.checked } : f)),
+                                  )
+                                }
+                              />
+                              <span>{item.label}</span>
+                            </label>
+                          ))}
                         </div>
                       </div>
 
@@ -1088,7 +1274,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                             <span className="pdp-tip-mark" aria-hidden="true">?</span>
                           </span>
                           <span className="pdp-tip-bubble" role="tooltip">
-                            按产品名与型号联网查找同类或相同产品，提炼行业必填参数维度、公共工作原理、执行标准与采购选型 FAQ 辅助成稿。
+                            按产品名与型号联网参考同类产品的参数维度、选型思路与采购 FAQ，不抄袭竞品具体参数与资质。
                           </span>
                           <button
                             type="button"
@@ -1106,8 +1292,45 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
             </div>
           )}
 
+          {/* STAGE 1.5：多产品拆条单选（方案 1） */}
+          {phase === "picking" && (
+            <div className="pdp-pick-body">
+              <div className="pdp-pick-heading">
+                识别到 {detectedProducts.length} 个产品，请选择 1 个
+              </div>
+              <div className="pdp-pick-list" role="radiogroup" aria-label="选择产品">
+                {detectedProducts.map((item, idx) => {
+                  const selected = pickedProductId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`pdp-pick-card${selected ? " is-on" : ""}`}
+                      onClick={() => setPickedProductId(item.id)}
+                    >
+                      <span className="pdp-pick-radio" aria-hidden="true" />
+                      <div className="pdp-pick-content">
+                        <div className="pdp-pick-title-row">
+                          <span className="pdp-pick-title">{item.title}</span>
+                          {idx === 0 && <span className="pdp-pick-tag is-rec">推荐</span>}
+                          {item.hasSpecs && <span className="pdp-pick-tag">含规格参数</span>}
+                        </div>
+                        <p className="pdp-pick-brief">{item.brief}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {form.images.length > 0 && (
+                <div className="pdp-pick-img-note">已上传的 {form.images.length} 张图片将用于所选产品</div>
+              )}
+            </div>
+          )}
+
           {/* STAGE 2 & STAGE 3 */}
-          {phase !== "idle" && (
+          {(phase === "generating" || phase === "ready") && (
             <main className="pdp-work-pane">
               {phase === "generating" && (
                 <div className="pdp-loading-state">
@@ -1132,72 +1355,19 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
 
               {phase === "ready" && (
                 <>
-                  {publishedRecord && (
-                    <div className="pdp-done-banner">
-                      <div className="pdp-done-text">
-                        <strong>已发布上线</strong>
-                        <span>「{publishedRecord.name}」已写入产品列表，可前往编辑页继续完善价格、库存与附件</span>
-                      </div>
-                      <div className="pdp-done-actions">
-                        <button
-                          type="button"
-                          className="pdp-btn is-sm"
-                          onClick={() => {
-                            onClose?.();
-                            onOpenEditor?.(toEditorProduct(publishedRecord));
-                          }}
-                        >
-                          去编辑页
-                        </button>
-                        <button
-                          type="button"
-                          className="pdp-btn is-sm"
-                          onClick={resetAll}
-                        >
-                          继续生成下一个
-                        </button>
-                        <button
-                          type="button"
-                          className="pdp-btn is-sm is-primary"
-                          onClick={onClose}
-                        >
-                          完成
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
                   <div className="pdp-status-strip">
                     <div className="pdp-status-tags">
                       <span className="pdp-mini-pill">
-                        {form.strategy === "honest_placeholder" ? "留白待补" : "先写通用"}
+                        {form.strategy === "strict_fact" ? "严谨事实" : "先写通用"}
                       </span>
-                      <span className="pdp-mini-pill">
-                        分类：{form.categoryName}
-                      </span>
-                      {draftMeta?.uploadedImageCount > 0 && (
-                        <span className="pdp-mini-pill is-blue">
-                          已融入 {draftMeta.uploadedImageCount} 张配图
-                        </span>
+                      {draftMeta?.industryName && (
+                        <span className="pdp-mini-pill">行业：{draftMeta.industryName}</span>
                       )}
-                      {activeProfileCount > 0 && (
-                        <span className="pdp-mini-pill">
-                          知识画像 {activeProfileCount}/6
-                        </span>
+                      {draftMeta?.uploadedImageCount > 0 && (
+                        <span className="pdp-mini-pill is-blue">已编排 {draftMeta.uploadedImageCount} 张配图</span>
                       )}
                     </div>
                   </div>
-
-                  {placeholderCount > 0 && (
-                    <div className="pdp-banner is-amber">
-                      <span>
-                        <strong>{placeholderCount} 处待补充</strong>（点击正文黄色高亮处可直接填写）
-                      </span>
-                      <button type="button" className="pdp-btn is-sm" onClick={locateNextPlaceholder}>
-                        定位下一处
-                      </button>
-                    </div>
-                  )}
 
                   {statusNotice && (
                     <div className="pdp-banner is-blue">
@@ -1227,10 +1397,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                           <strong>产品概述</strong>
                           <span className="pdp-char-count">{draftSummary.length} 字</span>
                         </div>
-                        <textarea
-                          value={draftSummary}
-                          onChange={(e) => handleSummaryChange(e.target.value)}
-                        />
+                        <textarea value={draftSummary} onChange={(e) => handleSummaryChange(e.target.value)} />
                       </section>
 
                       <section className="pdp-rich-card">
@@ -1284,47 +1451,49 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                           contentEditable
                           suppressContentEditableWarning
                           onInput={handleEditorInput}
-                          onClick={handleEditorClick}
                         />
                       </section>
                     </div>
                   </div>
 
-                  {/* 底部整稿对话微调条 */}
+                  {/* 方案 B：动态建议芯片 + 整稿微调 */}
                   <div className="pdp-refine-bar">
                     <div className="pdp-quick-row">
-                    <span className="pdp-quick-label">微调</span>
-                    {QUICK_REFINES.map((item) => {
-                      const picked = refineInput.split(/[；;]/).map((part) => part.trim()).includes(item);
-                      return (
-                        <button
-                          key={item}
-                          type="button"
-                          className={`pdp-quick-chip${picked ? " is-on" : ""}`}
-                          disabled={refineBusy}
-                          onClick={() => fillRefineInput(item)}
-                        >
-                          {item}
-                        </button>
-                      );
-                    })}
+                      <span className="pdp-quick-label">微调</span>
+                      {suggestedRefines.map((item) => {
+                        const picked = refineInput
+                          .split(/[；;]/)
+                          .map((part) => part.trim())
+                          .includes(item);
+                        return (
+                          <button
+                            key={item}
+                            type="button"
+                            className={`pdp-quick-chip${picked ? " is-on" : ""}`}
+                            disabled={refineBusy}
+                            onClick={() => fillRefineInput(item)}
+                          >
+                            {item}
+                          </button>
+                        );
+                      })}
                     </div>
                     <div className="pdp-refine-input-row">
                       <input
                         ref={refineInputRef}
                         value={refineInput}
                         disabled={refineBusy}
-                        placeholder="输入整稿微调要求，如：突出防腐耐盐雾优势、精简段落"
+                        placeholder="输入整稿微调要求"
                         onChange={(e) => setRefineInput(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") triggerGlobalRefine(refineInput, "custom_input");
+                          if (e.key === "Enter") triggerGlobalRefine(refineInput);
                         }}
                       />
                       <button
                         type="button"
                         className="pdp-btn"
                         disabled={refineBusy || !refineInput.trim()}
-                        onClick={() => triggerGlobalRefine(refineInput, "custom_input")}
+                        onClick={() => triggerGlobalRefine(refineInput)}
                       >
                         {refineBusy ? "微调中…" : "微调"}
                       </button>
@@ -1336,30 +1505,39 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
           )}
         </div>
 
-        {/* Footer */}
         <footer className="pdp-modal-foot">
           <div className="pdp-foot-note">
-            {error ? (
-              <span className="pdp-error-inline">{error}</span>
-            ) : (
-              <SuiteFooterBar current="product" />
-            )}
+            {error ? <span className="pdp-error-inline">{error}</span> : <SuiteFooterBar current="product" />}
           </div>
           <div className="pdp-foot-actions">
             {phase === "generating" ? (
               <button type="button" className="pdp-btn is-danger-outline" onClick={stopGenerate}>
                 停止
               </button>
+            ) : phase === "picking" ? (
+              <>
+                <button type="button" className="pdp-btn" onClick={() => setPhase("idle")}>
+                  返回修改资料
+                </button>
+                <button
+                  type="button"
+                  className="pdp-btn is-primary"
+                  disabled={!pickedProductId}
+                  onClick={confirmPickedProduct}
+                >
+                  {pickPurpose === "extract" ? "提取并填入详细模式" : "生成选中产品"}
+                </button>
+              </>
             ) : phase === "ready" ? (
               <>
                 <button type="button" className="pdp-btn" onClick={requestClose}>
-                  {publishedRecord ? "关闭" : "取消"}
+                  取消
                 </button>
                 <button
                   type="button"
                   className="pdp-btn"
                   disabled={refineBusy}
-                  onClick={() => requestCommit("editor")}
+                  onClick={() => executeCommit("editor")}
                 >
                   填入编辑页完善
                 </button>
@@ -1367,9 +1545,9 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                   type="button"
                   className="pdp-btn is-primary"
                   disabled={refineBusy}
-                  onClick={() => requestCommit("publish")}
+                  onClick={() => executeCommit("publish")}
                 >
-                  {publishedRecord ? "更新发布" : "确认并发布产品"}
+                  确认并发布产品
                 </button>
               </>
             ) : (
@@ -1377,7 +1555,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                 <button type="button" className="pdp-btn" onClick={requestClose}>
                   取消
                 </button>
-                <button type="button" className="pdp-btn is-primary" onClick={runGenerate}>
+                <button type="button" className="pdp-btn is-primary" onClick={handleRequestGenerate}>
                   {draftMeta ? "重新生成" : "生成详情预览"}
                 </button>
               </>
@@ -1386,72 +1564,6 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
         </footer>
       </div>
 
-      {/* 子弹窗 1：点击黄色占位符快捷填空 */}
-      {fillingChip && (
-        <div className="pdp-submask" onClick={() => setFillingChip(null)}>
-          <div className="pdp-subdialog" onClick={(e) => e.stopPropagation()}>
-            <h3>补充参数：{fillingChip.label}</h3>
-            <p>输入真实可核验的参数或说明，确认后直接替换正文中的黄色占位符。</p>
-            <input
-              autoFocus
-              className="pdp-input"
-              style={{ height: 34, fontSize: 13 }}
-              placeholder={`请输入「${fillingChip.label}」的实际内容`}
-              value={fillingChip.value}
-              onChange={(e) => setFillingChip((prev) => ({ ...prev, value: e.target.value }))}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") confirmFillChip();
-              }}
-            />
-            <div className="pdp-subdialog-actions">
-              <button type="button" className="pdp-btn" onClick={() => setFillingChip(null)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="pdp-btn is-primary"
-                disabled={!fillingChip.value.trim()}
-                onClick={confirmFillChip}
-              >
-                确认填入
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 子弹窗 2：未填占位符强制拦截 */}
-      {interceptAction && (
-        <div className="pdp-submask" onClick={() => setInterceptAction(null)}>
-          <div className="pdp-subdialog" onClick={(e) => e.stopPropagation()}>
-            <h3>检测到 {placeholderCount} 处待补充占位符未填写</h3>
-            <p>
-              未填写的 <code>【请补充：XX】</code> 占位文案不会直接带入官网上线。可返回补充，或自动剔除未填占位行后再继续。
-            </p>
-            <div className="pdp-subdialog-actions">
-              <button
-                type="button"
-                className="pdp-btn"
-                onClick={() => executeCommit(interceptAction, { stripUnfilledPlaceholders: true })}
-              >
-                剔除未填项并继续
-              </button>
-              <button
-                type="button"
-                className="pdp-btn is-primary"
-                onClick={() => {
-                  setInterceptAction(null);
-                  locateNextPlaceholder();
-                }}
-              >
-                返回继续补充
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 子弹窗 3：未保存离开确认 */}
       {closeConfirmOpen && (
         <div className="pdp-submask" onClick={() => setCloseConfirmOpen(false)}>
           <div className="pdp-subdialog" onClick={(e) => e.stopPropagation()}>
@@ -1465,6 +1577,13 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                 type="button"
                 className="pdp-btn is-danger-outline"
                 onClick={() => {
+                  trackPdpEvent("pdp_ai_modal_abandon", {
+                    optimize_trace_id: traceId,
+                    source: "product_list_create",
+                    mode: "create",
+                    had_manual_edit: !versionAligned,
+                    refine_rounds: Math.max(0, versions.length - 1),
+                  });
                   setCloseConfirmOpen(false);
                   onClose?.();
                 }}
