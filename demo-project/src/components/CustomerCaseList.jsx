@@ -46,7 +46,19 @@ const COLUMNS = [
   ["updatedAt", "更新时间"],
 ];
 
-export default function CustomerCaseList({ onOpen, onCreate }) {
+export default function CustomerCaseList({
+  onOpen,
+  onCreate,
+  phaseTab: controlledPhaseTab,
+  onPhaseTabChange,
+}) {
+  const [innerPhaseTab, setInnerPhaseTab] = useState("v2");
+  const phaseTab = controlledPhaseTab || innerPhaseTab;
+  const setPhaseTab = (next) => {
+    setInnerPhaseTab(next);
+    onPhaseTabChange?.(next);
+  };
+  const isV2 = phaseTab === "v2";
   const [cases, setCases] = useState(() => getCases());
   const [keyword, setKeyword] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -170,7 +182,29 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
   return (
     <div className="sms-panel ccase-list">
       <div className="sms-head">
-        <h1 className="sms-title">客户案例{binMode ? " / 回收站" : ""}</h1>
+        <div className="ccase-head-left">
+          <h1 className="sms-title">客户案例{binMode ? " / 回收站" : ""}</h1>
+          <div className="ccase-phase-tabs" role="tablist" aria-label="版本切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isV2}
+              className={`ccase-phase-tab${!isV2 ? " is-on" : ""}`}
+              onClick={() => setPhaseTab("v1")}
+            >
+              一期
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isV2}
+              className={`ccase-phase-tab${isV2 ? " is-on" : ""}`}
+              onClick={() => setPhaseTab("v2")}
+            >
+              二期
+            </button>
+          </div>
+        </div>
         <div className="sms-head-tools">
           <label className="sms-search">
             <input
@@ -267,7 +301,7 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
           <AiSpark />
           AI 生成客户案例（真实Agent）
         </button>
-        {!binMode && (
+        {isV2 && !binMode && (
           <button
             type="button"
             className={`ccase-ai-entry${selected.length === 0 ? " is-idle" : ""}`}
@@ -313,7 +347,7 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
             </div>
           )}
         </div>
-        {!binMode && (
+        {isV2 && !binMode && (
           <button
             type="button"
             className={`ccase-taskbox-btn${batchSummary.pendingCount > 0 || batchSummary.running ? "" : " is-empty"}`}
@@ -382,7 +416,7 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
                 <td className="ccase-name">
                   <div className="ccase-name-cell">
                     <span className="ccase-ellipsis" title={item.name}>{item.name}</span>
-                    {!binMode && pendingOptimizeMap.has(item.id) && (
+                    {isV2 && !binMode && pendingOptimizeMap.has(item.id) && (
                       <button
                         type="button"
                         className="pl-v2-badge is-pending-review"
@@ -526,15 +560,20 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
       <CaseAiDialog
         open={aiOpen}
         mode="create"
+        phaseMode={phaseTab}
         engine={aiEngine}
         entrySource={aiSource}
         onClose={() => setAiOpen(false)}
         onOpenCase={(id) => onOpen(id)}
-        onHandOffToBatch={(bundle) => {
-          const { batchId } = startCaseBatchRun(bundle);
-          setBatchModal({ open: true, mode: "review", rows: [], focusItemId: "", focusBatchId: batchId });
-        }}
-        onStashed={() => setToast("已暂存至 AI 案例任务箱")}
+        onHandOffToBatch={
+          isV2
+            ? (bundle) => {
+                const { batchId } = startCaseBatchRun(bundle);
+                setBatchModal({ open: true, mode: "review", rows: [], focusItemId: "", focusBatchId: batchId });
+              }
+            : undefined
+        }
+        onStashed={isV2 ? () => setToast("已暂存至 AI 案例任务箱") : undefined}
         onCommit={(draft, status) => {
           if (status === "applied") return null;
           const saved = saveCase({
@@ -559,24 +598,26 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
           return saved;
         }}
       />
-      <CaseBatchWorkbenchModal
-        open={batchModal.open}
-        initialMode={batchModal.mode}
-        targetRows={batchModal.rows}
-        focusItemId={batchModal.focusItemId}
-        focusBatchId={batchModal.focusBatchId}
-        onClose={() => setBatchModal((prev) => ({ ...prev, open: false, focusItemId: "", focusBatchId: "" }))}
-        onOpenCase={(id) => onOpen(id)}
-        onBatchCommitted={(res) => {
-          if (!res?.records?.length) return;
-          setSelected([]);
-          const parts = [];
-          if (res.createdPublishedCount) parts.push(`新发布 ${res.createdPublishedCount} 篇`);
-          if (res.createdDraftCount) parts.push(`转草稿 ${res.createdDraftCount} 篇`);
-          if (res.updatedCount) parts.push(`覆盖更新 ${res.updatedCount} 篇`);
-          setToast(parts.length ? `已完成：${parts.join("，")}` : `已提交 ${res.records.length} 篇案例`);
-        }}
-      />
+      {isV2 && (
+        <CaseBatchWorkbenchModal
+          open={batchModal.open}
+          initialMode={batchModal.mode}
+          targetRows={batchModal.rows}
+          focusItemId={batchModal.focusItemId}
+          focusBatchId={batchModal.focusBatchId}
+          onClose={() => setBatchModal((prev) => ({ ...prev, open: false, focusItemId: "", focusBatchId: "" }))}
+          onOpenCase={(id) => onOpen(id)}
+          onBatchCommitted={(res) => {
+            if (!res?.records?.length) return;
+            setSelected([]);
+            const parts = [];
+            if (res.createdPublishedCount) parts.push(`新发布 ${res.createdPublishedCount} 篇`);
+            if (res.createdDraftCount) parts.push(`转草稿 ${res.createdDraftCount} 篇`);
+            if (res.updatedCount) parts.push(`覆盖更新 ${res.updatedCount} 篇`);
+            setToast(parts.length ? `已完成：${parts.join("，")}` : `已提交 ${res.records.length} 篇案例`);
+          }}
+        />
+      )}
       {toast ? <div className="ccase-toast" role="status">{toast}</div> : null}
     </div>
   );

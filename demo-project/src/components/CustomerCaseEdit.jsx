@@ -116,7 +116,19 @@ function IconButton({ title, children, onClick }) {
   );
 }
 
-export default function CustomerCaseEdit({ caseId, onBack }) {
+export default function CustomerCaseEdit({
+  caseId,
+  onBack,
+  phaseMode: controlledPhaseMode,
+  onPhaseModeChange,
+}) {
+  const [innerPhaseMode, setInnerPhaseMode] = useState("v2");
+  const phaseMode = controlledPhaseMode || innerPhaseMode;
+  const setPhaseMode = (next) => {
+    setInnerPhaseMode(next);
+    onPhaseModeChange?.(next);
+  };
+  const isV2 = phaseMode === "v2";
   const [form, setForm] = useState(() => loadCase(caseId));
   const [tab, setTab] = useState("setting");
   const [sideFold, setSideFold] = useState(false);
@@ -199,6 +211,26 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
           返回
         </button>
         <strong>编辑 数据</strong>
+        <div className="ccase-phase-tabs" role="tablist" aria-label="版本切换" style={{ marginLeft: "auto" }}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isV2}
+            className={`ccase-phase-tab${!isV2 ? " is-on" : ""}`}
+            onClick={() => setPhaseMode("v1")}
+          >
+            一期
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isV2}
+            className={`ccase-phase-tab${isV2 ? " is-on" : ""}`}
+            onClick={() => setPhaseMode("v2")}
+          >
+            二期
+          </button>
+        </div>
       </header>
       <div className="ccase-body">
         <aside className={`ccase-side${sideFold ? " is-fold" : ""}`}>
@@ -624,6 +656,7 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
       <CaseAiDialog
         open={aiOpen}
         mode="optimize"
+        phaseMode={phaseMode}
         engine={aiEngine}
         entrySource="detail"
         source={{
@@ -640,7 +673,7 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
           tags: form.tags || [],
         }}
         onClose={() => setAiOpen(false)}
-        onStashed={() => setToast("已暂存至「AI 案例任务箱」")}
+        onStashed={isV2 ? () => setToast("已暂存至「AI 案例任务箱」") : undefined}
         onCommit={(draft, status) => {
           const next = {
             ...form,

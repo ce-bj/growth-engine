@@ -85,6 +85,7 @@ function localRefineLines(instruction) {
 export default function CaseAiDialog({
   open,
   mode = "create", // 'create' | 'optimize'
+  phaseMode = "v2", // 'v1'（1217一期） | 'v2'（二期批量迭代）
   entrySource = "list",
   source = null,
   onClose,
@@ -96,8 +97,9 @@ export default function CaseAiDialog({
 }) {
   const optimize = mode === "optimize";
   const realAgent = engine === "real";
+  const isV2 = phaseMode === "v2";
 
-  // 'idle'（填单） -> 'picking'（多案例拆条确认） -> 'generating'（生成进度） -> 'ready'（预览确认）
+  // 'idle'（填单） -> 'picking'（一期n选1 / 二期拆条清单） -> 'generating'（生成进度） -> 'ready'（预览确认）
   const [phase, setPhase] = useState("idle");
 
   // 录入表单（新建态双 Tab：'detail' 详细模式（默认） | 'simple' 极简模式）
@@ -113,8 +115,10 @@ export default function CaseAiDialog({
 
   const [extra, setExtra] = useState("");
 
-  // 多案例识别与统一拆案例清单状态
+  // 多案例识别与拆条状态（一期：detectedCases + pickedCaseId；二期：splitItems + splitSelectedIds）
   const [analyzing, setAnalyzing] = useState(false);
+  const [detectedCases, setDetectedCases] = useState([]);
+  const [pickedCaseId, setPickedCaseId] = useState("");
   const [splitItems, setSplitItems] = useState([]);
   const [splitSelectedIds, setSplitSelectedIds] = useState([]);
   const [splitUnassignedImages, setSplitUnassignedImages] = useState([]);
@@ -128,6 +132,7 @@ export default function CaseAiDialog({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [error, setError] = useState("");
   const [uploadNotice, setUploadNotice] = useState("");
+  const [multiExtractNotice, setMultiExtractNotice] = useState("");
   const [extracting, setExtracting] = useState(false);
 
   // 预览与版本状态
@@ -256,6 +261,8 @@ export default function CaseAiDialog({
     setEnabledL2(CASE_SITE_ARCHIVE.fields.map((f) => f.key));
     setExtra("");
     setAnalyzing(false);
+    setDetectedCases([]);
+    setPickedCaseId("");
     setSplitItems([]);
     setSplitSelectedIds([]);
     setSplitUnassignedImages([]);
@@ -267,6 +274,7 @@ export default function CaseAiDialog({
     setElapsedSec(0);
     setError("");
     setUploadNotice("");
+    setMultiExtractNotice("");
     setExtracting(false);
     setDraft(null);
     setVersions([]);
@@ -353,12 +361,29 @@ export default function CaseAiDialog({
     const presetForm = preset.form || preset.data || {};
     pickedRawRef.current = "";
     setUploadedFileFlag(false);
+    setMultiExtractNotice("");
     const keepStyle = (prev) => ({
       layoutStyle: prev.layoutStyle,
       themeColor: prev.themeColor,
       keepImagesInPlain: prev.keepImagesInPlain,
     });
     if (preset.id === "preset-multi") {
+      if (!isV2) {
+        setForm((prev) => ({
+          ...createEmptyForm(),
+          ...keepStyle(prev),
+          ...presetForm,
+          industry: "智慧交通",
+          rawMaterial: presetForm.rawMaterial || "",
+          challenge: "",
+          images: [],
+        }));
+        setFormTab("detail");
+        setRawOpen(true);
+        setUploadNotice("已填入 3 篇案例（可点下方 AI 提取）");
+        setError("");
+        return;
+      }
       if (formTab === "detail") {
         setForm((prev) => ({
           ...createEmptyForm(),
@@ -390,7 +415,7 @@ export default function CaseAiDialog({
         rawMaterial: presetForm.rawMaterial || presetForm.challenge || "",
         images: [],
       }));
-      setFormTab("simple");
+      setFormTab(isV2 ? "simple" : "detail");
       setRawOpen(false);
       setUploadNotice("");
       setError("");
@@ -414,6 +439,7 @@ export default function CaseAiDialog({
     const writeMaterial = (text, notice) => {
       pickedRawRef.current = "";
       setUploadedFileFlag(true);
+      setMultiExtractNotice("");
       if (optimize) setExtra(text);
       else patchForm({ rawMaterial: text });
       setUploadNotice(notice);
@@ -474,7 +500,7 @@ export default function CaseAiDialog({
     return "";
   }
 
-  function applyExtractedFields(extracted, sliceText, chosenTitle = "") {
+  function applyExtractedFields(extracted, sliceText, chosenTitle = "", totalCases = 1) {
     const patch = {};
     if (sliceText) {
       patch.rawMaterial = sliceText;
@@ -504,13 +530,21 @@ export default function CaseAiDialog({
     setFormTab("detail");
     setRawOpen(true);
     setPhase("idle");
-    setUploadNotice(
-      count
-        ? chosenTitle
-          ? `已提取「${chosenTitle}」的 ${count} 项字段`
-          : `已填入 ${count} 项`
-        : "原文里没识别出可填字段",
-    );
+    if (totalCases >= 2) {
+      setMultiExtractNotice(
+        `识别到 ${totalCases} 个案例，单次仅支持生成 1 个案例，已默认提取第 1 个${chosenTitle ? `「${chosenTitle}」` : ""}填入下方。`,
+      );
+      setUploadNotice(count ? `已默认提取第 1 个（${count} 项）` : "已定位第 1 个案例");
+    } else {
+      setMultiExtractNotice("");
+      setUploadNotice(
+        count
+          ? chosenTitle
+            ? `已提取「${chosenTitle}」的 ${count} 项字段`
+            : `已填入 ${count} 项`
+          : "原文里没识别出可填字段",
+      );
+    }
   }
 
   async function inspectMaterial(rawText, { extractFields = false } = {}) {
@@ -556,6 +590,32 @@ export default function CaseAiDialog({
       }
       const res = await inspectMaterial(text, { extractFields: true });
       if (res.isMultiCase && res.cases.length >= 2) {
+        if (!isV2) {
+          // 一期：大模型识别出多个案例时，提示单次仅生成 1 个案例，并默认只把第 1 个提取填入下方
+          const firstCase = res.cases[0];
+          const slice = String(firstCase.rawSlice || firstCase.brief || "").trim();
+          let firstFields = null;
+          if (realAgent && slice) {
+            try {
+              const singleRes = await analyzeCaseMaterial({
+                rawText: slice,
+                detectMulti: false,
+                extractFields: true,
+                categories: CASE_CATEGORIES,
+              });
+              if (singleRes?.ok && singleRes.fields) firstFields = singleRes.fields;
+            } catch {
+              // 预处理接口异常时回退到本地抽取
+            }
+          }
+          applyExtractedFields(
+            firstFields || extractCaseFields(slice || text),
+            slice,
+            firstCase.title,
+            res.cases.length,
+          );
+          return;
+        }
         const bundle = buildCaseSplitBundle({
           detectedCases: res.cases,
           uploadedImages: form.images,
@@ -577,6 +637,59 @@ export default function CaseAiDialog({
   }
 
   async function confirmPickedCase() {
+    if (!isV2) {
+      const chosen = detectedCases.find((item) => item.id === pickedCaseId) || detectedCases[0];
+      if (!chosen) return;
+      const slice = String(chosen.rawSlice || chosen.brief || "").trim();
+      pickedRawRef.current = slice;
+      setUploadedFileFlag(false);
+
+      if (pickPurpose === "extract") {
+        setExtracting(true);
+        setError("");
+        try {
+          let fields = null;
+          if (realAgent) {
+            try {
+              const res = await analyzeCaseMaterial({
+                rawText: slice,
+                detectMulti: false,
+                extractFields: true,
+                categories: CASE_CATEGORIES,
+              });
+              if (res?.ok && res.fields) fields = res.fields;
+            } catch {
+              // 回退本地抽取
+            }
+          }
+          applyExtractedFields(fields || extractCaseFields(slice), slice, chosen.title);
+        } finally {
+          setExtracting(false);
+        }
+        return;
+      }
+
+      const nextForm =
+        formTab === "simple"
+          ? {
+              ...form,
+              rawMaterial: slice,
+              challenge: "",
+              outcomes: "",
+              industry: "",
+              autoMatch: true,
+            }
+          : {
+              ...form,
+              rawMaterial: "",
+              challenge: slice,
+              outcomes: "",
+            };
+      setForm(nextForm);
+      executeGeneration(nextForm);
+      return;
+    }
+
     const selectedList = splitItems.filter((item) => splitSelectedIds.includes(item.id));
     if (!selectedList.length) return;
 
@@ -690,6 +803,13 @@ export default function CaseAiDialog({
         try {
           const res = await inspectMaterial(inspectText, { extractFields: false });
           if (res.isMultiCase && res.cases.length >= 2) {
+            if (!isV2) {
+              setDetectedCases(res.cases);
+              setPickedCaseId(res.cases[0].id);
+              setPickPurpose("generate");
+              setPhase("picking");
+              return;
+            }
             const bundle = buildCaseSplitBundle({
               detectedCases: res.cases,
               uploadedImages: activeForm.images,
@@ -1351,7 +1471,7 @@ export default function CaseAiDialog({
       ? "is-wide"
       : phase === "generating"
         ? "is-narrow"
-        : phase === "picking"
+        : phase === "picking" && isV2
           ? "is-batch-list"
           : optimize
             ? "is-opt-form"
@@ -1396,7 +1516,9 @@ export default function CaseAiDialog({
                   ? "优化预览"
                   : "案例预览"
                 : phase === "picking"
-                  ? "确认拆案例清单"
+                  ? isV2
+                    ? "确认拆案例清单"
+                    : "选择要生成的案例"
                   : optimize
                     ? `客户案例一键优化${realAgent ? "（真实Agent）" : ""}`
                     : `AI 生成客户案例${realAgent ? "（真实Agent）" : ""}`}
@@ -1431,7 +1553,7 @@ export default function CaseAiDialog({
           <div className="ccw-head-right">
             {phase === "idle" && !optimize && (
               <div className="ccw-demo-links">
-                {CASE_DEMO_PRESETS.map((preset, idx) => (
+                {CASE_DEMO_PRESETS.filter((preset) => isV2 || preset.id !== "preset-b").map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
@@ -1439,7 +1561,7 @@ export default function CaseAiDialog({
                     title={preset.label}
                     onClick={() => applyDemoPreset(preset)}
                   >
-                    {idx === 0 ? "完整示例" : idx === 1 ? "极简示例" : "多案例示例"}
+                    {preset.id === "preset-a" ? "完整示例" : preset.id === "preset-b" ? "极简示例" : "多案例示例"}
                   </button>
                 ))}
               </div>
@@ -1500,7 +1622,7 @@ export default function CaseAiDialog({
         {/* ================= STAGE 1：单栏聚焦填单 / 优化配置 ================= */}
         {phase === "idle" && (
           <>
-            {!optimize && (
+            {isV2 && !optimize && (
               <div className="ccw-form-tabs" role="tablist" aria-label="填写模式">
                 {[
                   { id: "detail", label: "详细模式" },
@@ -1592,7 +1714,7 @@ export default function CaseAiDialog({
                 </div>
               ) : (
                 <div className="ccw-form-stack">
-                  {formTab === "simple" ? (
+                  {isV2 && formTab === "simple" ? (
                     <>
                       <div className="ccw-field">
                         <div className="ccw-label-row">
@@ -1777,9 +1899,14 @@ export default function CaseAiDialog({
                           className="ccw-textarea"
                           rows={3}
                           value={form.rawMaterial}
-                          placeholder="粘贴微信聊天、合同摘要或项目说明"
+                          placeholder={
+                            !isV2
+                              ? "粘贴微信聊天、合同摘要或项目说明（单次仅支持生成 1 个案例）"
+                              : "粘贴微信聊天、合同摘要或项目说明"
+                          }
                           onChange={(e) => {
                             pickedRawRef.current = "";
+                            setMultiExtractNotice("");
                             patchForm({ rawMaterial: e.target.value });
                           }}
                         />
@@ -1810,6 +1937,11 @@ export default function CaseAiDialog({
                             }}
                           />
                         </div>
+                        {!isV2 && (
+                          <p className={`ccw-raw-hint${multiExtractNotice ? " is-multi" : ""}`}>
+                            {multiExtractNotice || "提醒：单次仅支持生成 1 个客户案例；若粘贴或上传多个案例，AI 提取会自动识别数量并默认只把第 1 个填入下方。"}
+                          </p>
+                        )}
                       </div>
                     ) : (
                       <button
@@ -2085,19 +2217,21 @@ export default function CaseAiDialog({
                 </div>
               )}
 
-              {/* 官网展示版式（微缩骨架图卡片 + 网站主色跟随） */}
-              <div style={{ marginTop: 14 }}>
-                <CaseLayoutStylePicker
-                  variant="cards"
-                  value={form.layoutStyle || "case_review"}
-                  onChange={(layoutStyle) => patchForm({ layoutStyle })}
-                  themeColor={form.themeColor || "#2563eb"}
-                  onThemeColorChange={(themeColor) => patchForm({ themeColor })}
-                  keepImagesInPlain={form.keepImagesInPlain !== false}
-                  onKeepImagesChange={(keepImagesInPlain) => patchForm({ keepImagesInPlain })}
-                  imageCount={optimize ? existingImages.length : form.images.length}
-                />
-              </div>
+              {/* 官网展示版式（二期：微缩骨架图卡片 + 网站主色跟随） */}
+              {isV2 && (
+                <div style={{ marginTop: 14 }}>
+                  <CaseLayoutStylePicker
+                    variant="cards"
+                    value={form.layoutStyle || "case_review"}
+                    onChange={(layoutStyle) => patchForm({ layoutStyle })}
+                    themeColor={form.themeColor || "#2563eb"}
+                    onThemeColorChange={(themeColor) => patchForm({ themeColor })}
+                    keepImagesInPlain={form.keepImagesInPlain !== false}
+                    onKeepImagesChange={(keepImagesInPlain) => patchForm({ keepImagesInPlain })}
+                    imageCount={optimize ? existingImages.length : form.images.length}
+                  />
+                </div>
+              )}
 
               {/* 折叠：更多设置（默认收起，保持主界面极其干净） */}
               <div className="ccw-more-wrap">
@@ -2179,24 +2313,11 @@ export default function CaseAiDialog({
               <div className="ccw-foot-left">
                 {error ? (
                   <span className="ccw-error-inline">{error}</span>
-                ) : (
-                  <div
-                    className="ccw-suite-bar"
-                    title="产品详情生成、FAQ生成与客户案例生成共享同一套知识画像与 AI 内容生成能力"
-                  >
-                    <span className="ccw-suite-dots" aria-hidden="true">
-                      <i />
-                      <i />
-                    </span>
-                    <span className="ccw-suite-label">AI 内容生成</span>
-                    <span className="ccw-suite-sep">·</span>
-                    <span className="ccw-suite-item">产品详情</span>
-                    <span className="ccw-suite-sep">/</span>
-                    <span className="ccw-suite-item">FAQ</span>
-                    <span className="ccw-suite-sep">/</span>
-                    <span className="ccw-suite-item is-current">客户案例</span>
-                  </div>
-                )}
+                ) : !isV2 && !optimize ? (
+                  <span className="ccw-single-tip">
+                    单次仅支持生成 1 个客户案例
+                  </span>
+                ) : null}
               </div>
               <div className="ccw-foot-actions">
                 <button type="button" className="ccw-btn" onClick={requestClose}>
@@ -2219,58 +2340,126 @@ export default function CaseAiDialog({
           </>
         )}
 
-        {/* ================= STAGE 1.5：多案例统一拆案例确认清单（单篇精修 / 批量异步生成） ================= */}
+        {/* ================= STAGE 1.5：一期 n 选 1 单选 / 二期多案例拆条清单 ================= */}
         {phase === "picking" && (
-          <>
-            <CaseSplitConfirmView
-              items={splitItems}
-              selectedIds={splitSelectedIds}
-              onChangeItems={setSplitItems}
-              onChangeSelectedIds={setSplitSelectedIds}
-              unassignedImages={splitUnassignedImages}
-              onChangeUnassignedImages={setSplitUnassignedImages}
-              sourceSummary={splitSourceSummary}
-              pickPurpose={pickPurpose}
-              originHint={
-                pickPurpose === "extract"
-                  ? "勾选 1 篇案例提取并填入详细模式"
-                  : "勾 1 篇走单篇精修，勾多个直接进入异步批量生成"
-              }
-            />
-            <footer className="ccw-form-foot">
-              <div className="ccw-foot-left">
-                <span style={{ fontSize: 12, color: "var(--cc-ink-meta)" }}>
-                  {realAgent
-                    ? "真实 Agent 批量队列限制 2 路并发，支持后台运行与单篇重试"
-                    : "生成后先进入任务箱核对脱敏与事实，再批量存草稿或发布"}
-                </span>
+          isV2 ? (
+            <>
+              <CaseSplitConfirmView
+                items={splitItems}
+                selectedIds={splitSelectedIds}
+                onChangeItems={setSplitItems}
+                onChangeSelectedIds={setSplitSelectedIds}
+                unassignedImages={splitUnassignedImages}
+                onChangeUnassignedImages={setSplitUnassignedImages}
+                sourceSummary={splitSourceSummary}
+                pickPurpose={pickPurpose}
+                originHint={
+                  pickPurpose === "extract"
+                    ? "勾选 1 篇案例提取并填入详细模式"
+                    : "勾 1 篇走单篇精修，勾多个直接进入异步批量生成"
+                }
+              />
+              <footer className="ccw-form-foot">
+                <div className="ccw-foot-left">
+                  <span style={{ fontSize: 12, color: "var(--cc-ink-meta)" }}>
+                    {realAgent
+                      ? "真实 Agent 批量队列限制 2 路并发，支持后台运行与单篇重试"
+                      : "生成后先进入任务箱核对脱敏与事实，再批量存草稿或发布"}
+                  </span>
+                </div>
+                <div className="ccw-foot-actions">
+                  <button
+                    type="button"
+                    className="ccw-btn"
+                    disabled={extracting}
+                    onClick={() => setPhase("idle")}
+                  >
+                    返回修改资料
+                  </button>
+                  <button
+                    type="button"
+                    className="ccw-btn is-primary"
+                    disabled={extracting || splitSelectedIds.length === 0}
+                    onClick={confirmPickedCase}
+                  >
+                    {extracting
+                      ? "正在提取字段…"
+                      : pickPurpose === "extract"
+                        ? "提取首条并填入详细模式"
+                        : splitSelectedIds.length >= 2 && onHandOffToBatch
+                          ? `批量生成已选 ${splitSelectedIds.length} 篇案例`
+                          : "生成选中案例（单篇精修）"}
+                  </button>
+                </div>
+              </footer>
+            </>
+          ) : (
+            <>
+              <div className="ccw-pick-body">
+                <div className="ccw-pick-intro">
+                  <strong>
+                    检测到 {detectedCases.length} 个项目案例，单次仅支持生成 1 个，请单选本次要
+                    {pickPurpose === "extract" ? "提取的" : "生成的"} 1 篇
+                  </strong>
+                </div>
+                <div className="ccw-pick-list" role="radiogroup" aria-label="选择案例">
+                  {detectedCases.map((item, idx) => {
+                    const selected = pickedCaseId === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`ccw-pick-card${selected ? " is-on" : ""}`}
+                        onClick={() => setPickedCaseId(item.id)}
+                      >
+                        <span className="ccw-pick-radio" aria-hidden="true" />
+                        <div className="ccw-pick-content">
+                          <div className="ccw-pick-title-row">
+                            <span className="ccw-pick-title">{item.title}</span>
+                            {idx === 0 && <span className="ccw-pick-tag is-rec">推荐</span>}
+                            {item.hasMetrics && <span className="ccw-pick-tag">含实测数据</span>}
+                          </div>
+                          <p className="ccw-pick-brief">{item.brief}</p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {form.images.length > 0 && (
+                  <div className="ccw-pick-img-note">
+                    已上传的 {form.images.length} 张实拍图将用于所选案例
+                  </div>
+                )}
               </div>
-              <div className="ccw-foot-actions">
-                <button
-                  type="button"
-                  className="ccw-btn"
-                  disabled={extracting}
-                  onClick={() => setPhase("idle")}
-                >
-                  返回修改资料
-                </button>
-                <button
-                  type="button"
-                  className="ccw-btn is-primary"
-                  disabled={extracting || splitSelectedIds.length === 0}
-                  onClick={confirmPickedCase}
-                >
-                  {extracting
-                    ? "正在提取字段…"
-                    : pickPurpose === "extract"
-                      ? "提取首条并填入详细模式"
-                      : splitSelectedIds.length >= 2 && onHandOffToBatch
-                        ? `批量生成已选 ${splitSelectedIds.length} 篇案例`
-                        : "生成选中案例（单篇精修）"}
-                </button>
-              </div>
-            </footer>
-          </>
+              <footer className="ccw-form-foot">
+                <div className="ccw-foot-left" />
+                <div className="ccw-foot-actions">
+                  <button
+                    type="button"
+                    className="ccw-btn"
+                    disabled={extracting}
+                    onClick={() => setPhase("idle")}
+                  >
+                    返回修改资料
+                  </button>
+                  <button
+                    type="button"
+                    className="ccw-btn is-primary"
+                    disabled={extracting || !pickedCaseId}
+                    onClick={confirmPickedCase}
+                  >
+                    {extracting
+                      ? "正在提取字段…"
+                      : pickPurpose === "extract"
+                        ? "提取并填入详细模式"
+                        : "生成选中案例"}
+                  </button>
+                </div>
+              </footer>
+            </>
+          )
         )}
 
         {/* ================= STAGE 2：居中简洁生成进度 ================= */}
@@ -2325,7 +2514,7 @@ export default function CaseAiDialog({
         {/* ================= STAGE 3：聚焦预览与确认落库 ================= */}
         {phase === "ready" && draft && (
           <>
-            {!isViewingV0 && (
+            {isV2 && !isViewingV0 && (
               <div className="ccw-style-bar">
                 <CaseLayoutStylePicker
                   variant="toolbar"
@@ -2487,31 +2676,18 @@ export default function CaseAiDialog({
               </div>
 
               <div className="ccw-commit-row">
-                <div
-                  className="ccw-suite-bar"
-                  title="产品详情生成、FAQ生成与客户案例生成共享同一套知识画像与 AI 内容生成能力"
-                >
-                  <span className="ccw-suite-dots" aria-hidden="true">
-                    <i />
-                    <i />
-                  </span>
-                  <span className="ccw-suite-label">AI 内容生成</span>
-                  <span className="ccw-suite-sep">·</span>
-                  <span className="ccw-suite-item">产品详情</span>
-                  <span className="ccw-suite-sep">/</span>
-                  <span className="ccw-suite-item">FAQ</span>
-                  <span className="ccw-suite-sep">/</span>
-                  <span className="ccw-suite-item is-current">客户案例</span>
-                </div>
+                <div className="ccw-foot-left" />
                 <div className="ccw-foot-actions">
-                  <button
-                    type="button"
-                    className="ccw-btn"
-                    disabled={refineBusy}
-                    onClick={handleStashToTaskBox}
-                  >
-                    暂存任务箱
-                  </button>
+                  {isV2 && (
+                    <button
+                      type="button"
+                      className="ccw-btn"
+                      disabled={refineBusy}
+                      onClick={handleStashToTaskBox}
+                    >
+                      暂存任务箱
+                    </button>
+                  )}
                   {optimize ? (
                     <>
                       <button
@@ -2567,8 +2743,13 @@ export default function CaseAiDialog({
             onClick={(e) => e.stopPropagation()}
           >
             <h3 id="ccw-close-title">
-              {phase === "ready" && draft ? "尚未保存，是否暂存任务箱？" : "放弃已填内容？"}
+              {isV2
+                ? phase === "ready" && draft
+                  ? "尚未保存，是否暂存任务箱？"
+                  : "放弃已填内容？"
+                : "退出后未保存内容将丢失"}
             </h3>
+            {!isV2 && <p>当前案例还没有保存。退出后，本次填写和生成的内容都会丢失。</p>}
             <div className="ccw-confirm-actions">
               <button
                 type="button"
@@ -2577,7 +2758,7 @@ export default function CaseAiDialog({
               >
                 继续编辑
               </button>
-              {phase === "ready" && draft && (
+              {isV2 && phase === "ready" && draft && (
                 <button
                   type="button"
                   className="ccw-btn is-primary"
@@ -2591,7 +2772,7 @@ export default function CaseAiDialog({
                 className="ccw-btn is-danger"
                 onClick={confirmAbandonClose}
               >
-                直接放弃
+                {isV2 ? "直接放弃" : "确认退出"}
               </button>
             </div>
           </div>

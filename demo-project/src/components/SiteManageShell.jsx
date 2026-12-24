@@ -230,6 +230,7 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
   const [menu, setMenu] = useState(null);
   const [honor, setHonor] = useState(null);
   const [caseEdit, setCaseEdit] = useState(null);
+  const [casePhaseTab, setCasePhaseTab] = useState("v2"); // 'v1'（1217一期） | 'v2'（二期批量迭代）
   const [dockOn, setDockOn] = useState(true);
   const [atTop, setAtTop] = useState(true);
   const stageRef = useRef(null);
@@ -588,11 +589,21 @@ export default function SiteManageShell({ editing, onExitEdit, productList, prod
           {honor ? (
             <HonorEditPage record={honor} onBack={() => setHonor(null)} />
           ) : caseEdit ? (
-            <CustomerCaseEdit caseId={caseEdit} onBack={() => setCaseEdit(null)} />
+            <CustomerCaseEdit
+              caseId={caseEdit}
+              phaseMode={casePhaseTab}
+              onPhaseModeChange={setCasePhaseTab}
+              onBack={() => setCaseEdit(null)}
+            />
           ) : editing ? productEdit : showProductPage ? productList : railNow === "seo" ? (
             <SeoSharePage menu={seoKey} />
           ) : railNow === "content" && contentKey === "客户案例" ? (
-            <CustomerCaseList onOpen={(id) => setCaseEdit(id)} onCreate={() => setCaseEdit("new")} />
+            <CustomerCaseList
+              phaseTab={casePhaseTab}
+              onPhaseTabChange={setCasePhaseTab}
+              onOpen={(id) => setCaseEdit(id)}
+              onCreate={() => setCaseEdit("new")}
+            />
           ) : (
             <div className="sms-panel">
               <div className="sms-head">
