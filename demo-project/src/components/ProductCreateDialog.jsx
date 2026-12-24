@@ -1,13 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AiSpark } from "./Icons";
+import ProductLayoutStyleBar from "./ProductLayoutStyleBar";
+import ProductSplitConfirmView from "./ProductSplitConfirmView";
 import {
+  buildSplitBundleFromSingleInput,
+  composeFactsText,
+  stashSingleProductDraft,
+} from "../batchTaskStore";
+import {
+  PDP_LAYOUT_STYLES,
+  PDP_THEME_COLORS,
   PRODUCT_CATEGORIES,
   PRODUCT_DEMO_PRESETS,
   detectMultiProducts,
   extractProductFields,
   generateProductDetail,
   refineWholeDraft,
+  rerenderDetailLayout,
   stripPreviewMarkup,
 } from "../pdpGenerator";
 import {
@@ -30,6 +40,9 @@ function createEmptyForm() {
     serviceAndDelivery: "",
     specialCompliance: "",
     strategy: "strict_fact",
+    layoutStyle: "structured",
+    themeColor: "#2563eb",
+    keepImagesInPlain: true,
     language: "zh",
     enableWebSearch: false,
     images: [],
@@ -73,7 +86,16 @@ function SuiteFooterBar({ current = "product" }) {
   );
 }
 
-export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPublished }) {
+export default function ProductCreateDialog({
+  open,
+  phaseMode = "v2", // 'v1'（一期） | 'v2'（二期）；多产品拆品与转批量两期统一
+  onClose,
+  onOpenEditor,
+  onPublished,
+  onStashed,
+  onHandOffToBatch,
+}) {
+  const isV2 = phaseMode === "v2";
   const [formTab, setFormTab] = useState("detail"); // 'detail' | 'simple'
   const [form, setForm] = useState(createEmptyForm);
   const [profileFields, setProfileFields] = useState(() =>
@@ -85,19 +107,24 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
   const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState("");
 
-  // 四阶段：idle（双 Tab 填单） -> picking（多品拆条单选） -> generating（生成中） -> ready（宽屏预览）
+  // 四阶段：idle（双 Tab 填单） -> picking（多品拆条） -> generating（生成中） -> ready（宽屏预览）
   const [phase, setPhase] = useState("idle");
-  const [detectedProducts, setDetectedProducts] = useState([]);
-  const [pickedProductId, setPickedProductId] = useState("");
+  const [splitItems, setSplitItems] = useState([]);
+  const [splitSelectedIds, setSplitSelectedIds] = useState([]);
+  const [splitUnassignedImages, setSplitUnassignedImages] = useState([]);
+  const [splitSharedText, setSplitSharedText] = useState("");
   const [pickPurpose, setPickPurpose] = useState("generate"); // 'generate' | 'extract'
   const [stepIndex, setStepIndex] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [traceId, setTraceId] = useState("");
 
-  // 成稿、版本条、方案 B 动态芯片与微调状态
+  // 成稿、版本条、样式切换、方案 B 动态芯片与微调状态
   const [draftTitle, setDraftTitle] = useState("");
   const [draftSummary, setDraftSummary] = useState("");
   const [draftMeta, setDraftMeta] = useState(null);
+  const [previewLayoutStyle, setPreviewLayoutStyle] = useState("structured");
+  const [previewThemeColor, setPreviewThemeColor] = useState("#2563eb");
+  const [previewKeepImagesInPlain, setPreviewKeepImagesInPlain] = useState(true);
   const [suggestedRefines, setSuggestedRefines] = useState([]);
   const [usedRefines, setUsedRefines] = useState([]);
   const [versions, setVersions] = useState([]);
@@ -113,6 +140,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
 
   const editorRef = useRef(null);
   const currentHtmlRef = useRef("");
+  const currentAstRef = useRef(null);
   const versionsRef = useRef([]);
   const imagesRef = useRef([]);
   const timersRef = useRef([]);
@@ -150,17 +178,23 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     setExtracting(false);
     setError("");
     setPhase("idle");
-    setDetectedProducts([]);
-    setPickedProductId("");
+    setSplitItems([]);
+    setSplitSelectedIds([]);
+    setSplitUnassignedImages([]);
+    setSplitSharedText("");
     setPickPurpose("generate");
     setStepIndex(0);
     setElapsedSec(0);
     setDraftTitle("");
     setDraftSummary("");
     setDraftMeta(null);
+    setPreviewLayoutStyle("structured");
+    setPreviewThemeColor("#2563eb");
+    setPreviewKeepImagesInPlain(true);
     setSuggestedRefines([]);
     setUsedRefines([]);
     currentHtmlRef.current = "";
+    currentAstRef.current = null;
     versionsRef.current = [];
     setVersions([]);
     setActiveVersionId("");
@@ -230,11 +264,14 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     revokeBlobImages(imagesRef.current);
     pickedRawRef.current = "";
     setFormTab(preset.tab || "detail");
-    setForm({
+    setForm((prev) => ({
       ...createEmptyForm(),
+      layoutStyle: prev.layoutStyle || "structured",
+      themeColor: prev.themeColor || "#2563eb",
+      keepImagesInPlain: prev.keepImagesInPlain !== false,
       ...preset.form,
       images: (preset.form.images || []).map((img) => ({ ...img })),
-    });
+    }));
     setRawOpen(false);
     setError("");
     setUploadNotice("");
@@ -326,8 +363,15 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       });
       setExtracting(false);
       if (multi.isMultiProduct && multi.products.length >= 2) {
-        setDetectedProducts(multi.products);
-        setPickedProductId(multi.products[0].id);
+        const bundle = buildSplitBundleFromSingleInput({
+          rawText: raw,
+          uploadedFileName: form.uploadedFileName,
+          uploadedImages: form.images,
+        });
+        setSplitItems(bundle.items);
+        setSplitSelectedIds(bundle.items[0] ? [bundle.items[0].id] : []);
+        setSplitUnassignedImages(bundle.unassignedImages);
+        setSplitSharedText(bundle.sharedText);
         setPickPurpose("extract");
         setPhase("picking");
         return;
@@ -419,6 +463,9 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
           uploadedImages: activeForm.images,
           siteProfileFields: profileFields,
           strategy: activeForm.strategy,
+          layoutStyle: activeForm.layoutStyle || "structured",
+          themeColor: activeForm.themeColor || "#2563eb",
+          keepImagesInPlain: activeForm.keepImagesInPlain !== false,
           language: "zh",
           enableWebSearch: activeForm.enableWebSearch,
         });
@@ -430,12 +477,20 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
           title: result.title,
           summary: result.summary,
           html: result.html,
+          ast: result.ast || null,
+          layoutStyle: result.layoutStyle || "structured",
+          themeColor: result.themeColor || activeForm.themeColor || "#2563eb",
+          keepImagesInPlain: result.keepImagesInPlain !== false,
           suggestedRefines: result.suggestedRefines || [],
         };
 
         setDraftTitle(result.title);
         setDraftSummary(result.summary);
         setDraftMeta(result);
+        setPreviewLayoutStyle(result.layoutStyle || "structured");
+        setPreviewThemeColor(result.themeColor || activeForm.themeColor || "#2563eb");
+        setPreviewKeepImagesInPlain(result.keepImagesInPlain !== false);
+        currentAstRef.current = result.ast || null;
         setSuggestedRefines(result.suggestedRefines || []);
         setUsedRefines([]);
         setHistory([]);
@@ -492,8 +547,15 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
           candidate_count: multi.products.length,
           status: "success",
         });
-        setDetectedProducts(multi.products);
-        setPickedProductId(multi.products[0].id);
+        const bundle = buildSplitBundleFromSingleInput({
+          rawText: inspectText,
+          uploadedFileName: form.uploadedFileName,
+          uploadedImages: form.images,
+        });
+        setSplitItems(bundle.items);
+        setSplitSelectedIds(bundle.items.map((it) => it.id));
+        setSplitUnassignedImages(bundle.unassignedImages);
+        setSplitSharedText(bundle.sharedText);
         setPickPurpose("generate");
         setPhase("picking");
         return;
@@ -504,29 +566,76 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
   }
 
   function confirmPickedProduct() {
-    const picked = detectedProducts.find((item) => item.id === pickedProductId);
-    if (!picked) return;
-    pickedRawRef.current = picked.rawSlice;
+    const selectedList = splitItems.filter((it) => splitSelectedIds.includes(it.id));
+    if (!selectedList.length) return;
 
-    if (pickPurpose === "extract") {
-      applyExtractedFields(picked.rawSlice);
+    // 勾选 >= 2 个产品（且非提取填表）：直接无缝转入批量样板试跑与任务箱
+    if (pickPurpose !== "extract" && selectedList.length >= 2 && onHandOffToBatch) {
+      onHandOffToBatch({
+        items: selectedList,
+        sharedText: splitSharedText,
+        strategy: form.strategy,
+        layoutStyle: form.layoutStyle || "structured",
+        themeColor: form.themeColor || "#2563eb",
+        keepImagesInPlain: form.keepImagesInPlain !== false,
+        enableWebSearch: form.enableWebSearch,
+        profileFields,
+      });
+      onClose?.();
       return;
     }
 
-    const extracted = extractProductFields(picked.rawSlice);
+    // 仅勾选 1 个产品：走单品精修或提取回填
+    const picked = selectedList[0];
+    const facts = composeFactsText(picked);
+    pickedRawRef.current = facts;
+    if (pickPurpose === "extract") {
+      applyExtractedFields(facts);
+      return;
+    }
+    const extracted = extractProductFields(facts);
     const isolatedForm = {
       ...form,
-      rawMaterial: picked.rawSlice,
+      rawMaterial: [facts, splitSharedText].filter(Boolean).join("\n"),
       uploadedText: "",
-      productName: extracted.productName || picked.title,
-      categoryName: extracted.categoryName || form.categoryName,
-      specs: extracted.specs || "",
-      highlightsAndScenes: extracted.highlightsAndScenes || "",
-      serviceAndDelivery: extracted.serviceAndDelivery || "",
+      productName: picked.title || extracted.productName,
+      categoryName: picked.categoryName || extracted.categoryName || form.categoryName,
+      specs: picked.specs || extracted.specs || "",
+      highlightsAndScenes: picked.highlightsAndScenes || extracted.highlightsAndScenes || "",
+      serviceAndDelivery: picked.serviceAndDelivery || extracted.serviceAndDelivery || "",
       specialCompliance: extracted.specialCompliance || "",
+      images: picked.images?.length ? picked.images : form.images,
     };
     setForm(isolatedForm);
     executeGeneration(isolatedForm);
+  }
+
+  function handleSwitchPreviewLayout(
+    nextStyle,
+    nextKeepImages = previewKeepImagesInPlain,
+    nextColor = previewThemeColor,
+  ) {
+    if (refineBusy) return;
+    const latestHtml = editorRef.current?.innerHTML || currentHtmlRef.current;
+    const rerendered = rerenderDetailLayout({
+      ast: currentAstRef.current,
+      currentHtml: latestHtml,
+      styleId: nextStyle,
+      themeColor: nextColor,
+      keepImagesInPlain: nextKeepImages,
+    });
+    setPreviewLayoutStyle(nextStyle);
+    setPreviewThemeColor(nextColor);
+    setPreviewKeepImagesInPlain(nextKeepImages);
+    patchForm({ layoutStyle: nextStyle, themeColor: nextColor, keepImagesInPlain: nextKeepImages });
+    syncEditorHtml(rerendered);
+    const styleMeta = PDP_LAYOUT_STYLES.find((s) => s.id === nextStyle);
+    const colorMeta = PDP_THEME_COLORS.find((c) => c.value === String(nextColor).toLowerCase());
+    setStatusNotice(
+      nextStyle === "structured" && colorMeta
+        ? `已切换为「${styleMeta?.label || "工业规格书风"} · ${colorMeta.label}」`
+        : `已切换为「${styleMeta?.label || "展示版式"}」`,
+    );
   }
 
   function stopGenerate() {
@@ -600,6 +709,10 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       const refined = refineWholeDraft({
         currentHtml: latestHtml,
         currentSummary: draftSummary,
+        currentAst: currentAstRef.current,
+        layoutStyle: previewLayoutStyle,
+        themeColor: previewThemeColor,
+        keepImagesInPlain: previewKeepImagesInPlain,
         instruction: cmd,
         productName: draftTitle || form.productName,
         usedInstructions: usedRefines,
@@ -612,10 +725,15 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
         title: draftTitle,
         summary: refined.summary,
         html: refined.html,
+        ast: refined.ast || currentAstRef.current,
+        layoutStyle: previewLayoutStyle,
+        themeColor: previewThemeColor,
+        keepImagesInPlain: previewKeepImagesInPlain,
         suggestedRefines: refined.suggestedRefines || [],
       };
       const nextVersions = [...versionsRef.current, nextVersion];
       versionsRef.current = nextVersions;
+      currentAstRef.current = nextVersion.ast;
       setVersions(nextVersions);
       setActiveVersionId(nextVersion.id);
       setVersionAligned(true);
@@ -635,12 +753,25 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     if (latestHtml !== version.html || draftSummary !== version.summary || draftTitle !== version.title) {
       setHistory((prev) => [
         ...prev.slice(-5),
-        { title: draftTitle, summary: draftSummary, html: latestHtml, suggestedRefines },
+        {
+          title: draftTitle,
+          summary: draftSummary,
+          html: latestHtml,
+          ast: currentAstRef.current,
+          layoutStyle: previewLayoutStyle,
+          themeColor: previewThemeColor,
+          keepImagesInPlain: previewKeepImagesInPlain,
+          suggestedRefines,
+        },
       ]);
     }
     setDraftTitle(version.title);
     setDraftSummary(version.summary);
     setSuggestedRefines(version.suggestedRefines || []);
+    currentAstRef.current = version.ast || currentAstRef.current;
+    if (version.layoutStyle) setPreviewLayoutStyle(version.layoutStyle);
+    if (version.themeColor) setPreviewThemeColor(version.themeColor);
+    if (typeof version.keepImagesInPlain === "boolean") setPreviewKeepImagesInPlain(version.keepImagesInPlain);
     syncEditorHtml(version.html);
     setActiveVersionId(version.id);
     setVersionAligned(true);
@@ -653,10 +784,40 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     setHistory((prev) => prev.slice(0, -1));
     setDraftTitle(prevSnap.title);
     setDraftSummary(prevSnap.summary);
+    if (prevSnap.ast) currentAstRef.current = prevSnap.ast;
+    if (prevSnap.layoutStyle) setPreviewLayoutStyle(prevSnap.layoutStyle);
+    if (prevSnap.themeColor) setPreviewThemeColor(prevSnap.themeColor);
+    if (typeof prevSnap.keepImagesInPlain === "boolean") setPreviewKeepImagesInPlain(prevSnap.keepImagesInPlain);
     if (prevSnap.suggestedRefines) setSuggestedRefines(prevSnap.suggestedRefines);
     syncEditorHtml(prevSnap.html);
     setVersionAligned(false);
     setStatusNotice("已撤销上一步操作");
+  }
+
+  function handleStashToDraftBox() {
+    const latestHtml = editorRef.current?.innerHTML || currentHtmlRef.current;
+    const { html: cleanHtml, summary: cleanSummary } = stripPreviewMarkup(latestHtml, draftSummary);
+    const finalTitle = draftTitle.trim() || form.productName.trim() || "未命名产品";
+    stashSingleProductDraft({
+      mode: "create",
+      draftTitle: finalTitle,
+      draftSummary: cleanSummary,
+      draftHtml: cleanHtml,
+      draftAst: currentAstRef.current,
+      layoutStyle: previewLayoutStyle,
+      themeColor: previewThemeColor,
+      keepImagesInPlain: previewKeepImagesInPlain,
+      suggestedRefines,
+      images: (form.images || []).filter((img) => img?.url),
+      categoryName: form.categoryName || "产品中心",
+      industryName: draftMeta?.industryName || "通用工业品",
+      strategy: form.strategy,
+      versions: versionsRef.current,
+      activeVersionId,
+    });
+    setCloseConfirmOpen(false);
+    onStashed?.();
+    onClose?.();
   }
 
   function executeCommit(action) {
@@ -664,6 +825,9 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
     const { html: cleanHtml, summary: cleanSummary } = stripPreviewMarkup(latestHtml, draftSummary);
     const finalTitle = draftTitle.trim() || form.productName.trim() || "未命名产品";
     const matchedIndustry = draftMeta?.industryName || "通用工业品";
+    // 选项 B：仅写入产品名称、产品概述、产品详情（+ 分类），并将首张配图写入产品主图，不写属性模板字段
+    const validImages = (form.images || []).filter((img) => img?.url);
+    const firstMainImage = validImages.length > 0 ? [{ ...validImages[0] }] : [];
 
     const payload = {
       bizId: "",
@@ -675,7 +839,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       weight: "",
       volume: "",
       delivery: "",
-      mainImages: [],
+      mainImages: firstMainImage,
       attachments: [],
       customParams: [],
       moq: "",
@@ -750,7 +914,14 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
   const sourcePreview = [form.rawMaterial.replace(/\s+/g, " ").trim(), form.uploadedFileName]
     .filter(Boolean)
     .join(" · ");
-  const modalSize = phase === "ready" ? "is-wide" : phase === "generating" ? "is-narrow" : "is-form";
+  const modalSize =
+    phase === "ready"
+      ? "is-wide"
+      : phase === "generating"
+        ? "is-narrow"
+        : phase === "picking"
+          ? "is-batch-list"
+          : "is-form";
 
   const dialogNode = (
     <div
@@ -777,7 +948,11 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
               <AiSpark />
             )}
             <h2 id="pdp-create-title" className="pdp-head-title">
-              {phase === "ready" ? "详情预览" : phase === "picking" ? "选择要生成的产品" : "AI生成产品详情"}
+              {phase === "ready"
+                ? "详情预览"
+                : phase === "picking"
+                  ? "确认拆品清单"
+                  : "AI生成产品详情"}
             </h2>
             {phase === "ready" && versions.length > 0 && (
               <>
@@ -893,7 +1068,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                           className="pdp-textarea"
                           rows={5}
                           value={form.rawMaterial}
-                          placeholder="粘贴产品手册、参数表、报价单或聊天介绍，也可上传文档（含多个产品会自动拆条单选）"
+                          placeholder="粘贴产品手册、参数表、报价单或聊天介绍，也可上传文档（含多个产品会自动拆条，支持单品精修或批量生成）"
                           onChange={(e) => {
                             pickedRawRef.current = "";
                             patchForm({ rawMaterial: e.target.value });
@@ -1231,6 +1406,19 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                   </div>
                 </div>
 
+                {isV2 && (
+                  <ProductLayoutStyleBar
+                    variant="field"
+                    value={form.layoutStyle || "structured"}
+                    onChange={(nextStyle) => patchForm({ layoutStyle: nextStyle })}
+                    themeColor={form.themeColor || "#2563eb"}
+                    onThemeColorChange={(nextColor) => patchForm({ themeColor: nextColor })}
+                    keepImagesInPlain={form.keepImagesInPlain !== false}
+                    onKeepImagesChange={(checked) => patchForm({ keepImagesInPlain: checked })}
+                    imageCount={form.images.length}
+                  />
+                )}
+
                 <div className="pdp-more">
                   <button
                     type="button"
@@ -1292,41 +1480,24 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
             </div>
           )}
 
-          {/* STAGE 1.5：多产品拆条单选（方案 1） */}
+          {/* STAGE 1.5：多产品拆条（一期与二期统一共用拆品确认清单，支持单品精修或直接转批量生成） */}
           {phase === "picking" && (
-            <div className="pdp-pick-body">
-              <div className="pdp-pick-heading">
-                识别到 {detectedProducts.length} 个产品，请选择 1 个
-              </div>
-              <div className="pdp-pick-list" role="radiogroup" aria-label="选择产品">
-                {detectedProducts.map((item, idx) => {
-                  const selected = pickedProductId === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`pdp-pick-card${selected ? " is-on" : ""}`}
-                      onClick={() => setPickedProductId(item.id)}
-                    >
-                      <span className="pdp-pick-radio" aria-hidden="true" />
-                      <div className="pdp-pick-content">
-                        <div className="pdp-pick-title-row">
-                          <span className="pdp-pick-title">{item.title}</span>
-                          {idx === 0 && <span className="pdp-pick-tag is-rec">推荐</span>}
-                          {item.hasSpecs && <span className="pdp-pick-tag">含规格参数</span>}
-                        </div>
-                        <p className="pdp-pick-brief">{item.brief}</p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-              {form.images.length > 0 && (
-                <div className="pdp-pick-img-note">已上传的 {form.images.length} 张图片将用于所选产品</div>
-              )}
-            </div>
+            <ProductSplitConfirmView
+              items={splitItems}
+              selectedIds={splitSelectedIds}
+              onChangeItems={setSplitItems}
+              onChangeSelectedIds={setSplitSelectedIds}
+              unassignedImages={splitUnassignedImages}
+              onChangeUnassignedImages={setSplitUnassignedImages}
+              sharedText={splitSharedText}
+              onChangeSharedText={setSplitSharedText}
+              sourceSummary={form.uploadedFileName ? `文件：${form.uploadedFileName}` : "来自粘贴素材"}
+              originHint={
+                pickPurpose === "extract"
+                  ? "勾选 1 个产品提取并填入详细模式"
+                  : "勾 1 个走单品精修，勾多个直接进入批量生成"
+              }
+            />
           )}
 
           {/* STAGE 2 & STAGE 3 */}
@@ -1364,9 +1535,30 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                         <span className="pdp-mini-pill">行业：{draftMeta.industryName}</span>
                       )}
                       {draftMeta?.uploadedImageCount > 0 && (
-                        <span className="pdp-mini-pill is-blue">已编排 {draftMeta.uploadedImageCount} 张配图</span>
+                        <span className="pdp-mini-pill is-blue">
+                          已编排 {draftMeta.uploadedImageCount} 张图 · 首图写入主图
+                        </span>
                       )}
                     </div>
+                    {isV2 && (
+                      <ProductLayoutStyleBar
+                        variant="toolbar"
+                        value={previewLayoutStyle}
+                        onChange={(nextStyle) =>
+                          handleSwitchPreviewLayout(nextStyle, previewKeepImagesInPlain, previewThemeColor)
+                        }
+                        themeColor={previewThemeColor}
+                        onThemeColorChange={(nextColor) =>
+                          handleSwitchPreviewLayout(previewLayoutStyle, previewKeepImagesInPlain, nextColor)
+                        }
+                        keepImagesInPlain={previewKeepImagesInPlain}
+                        onKeepImagesChange={(checked) =>
+                          handleSwitchPreviewLayout(previewLayoutStyle, checked, previewThemeColor)
+                        }
+                        imageCount={draftMeta?.ast?.images?.length || form.images.length}
+                        disabled={refineBusy}
+                      />
+                    )}
                   </div>
 
                   {statusNotice && (
@@ -1522,10 +1714,14 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                 <button
                   type="button"
                   className="pdp-btn is-primary"
-                  disabled={!pickedProductId}
+                  disabled={splitSelectedIds.length === 0}
                   onClick={confirmPickedProduct}
                 >
-                  {pickPurpose === "extract" ? "提取并填入详细模式" : "生成选中产品"}
+                  {pickPurpose === "extract"
+                    ? "提取首条并填入详细模式"
+                    : splitSelectedIds.length >= 2
+                      ? `批量生成已选 ${splitSelectedIds.length} 个产品`
+                      : "生成选中产品（单品精修）"}
                 </button>
               </>
             ) : phase === "ready" ? (
@@ -1537,9 +1733,17 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                   type="button"
                   className="pdp-btn"
                   disabled={refineBusy}
+                  onClick={handleStashToDraftBox}
+                >
+                  暂存草稿箱
+                </button>
+                <button
+                  type="button"
+                  className="pdp-btn"
+                  disabled={refineBusy}
                   onClick={() => executeCommit("editor")}
                 >
-                  填入编辑页完善
+                  填入编辑页
                 </button>
                 <button
                   type="button"
@@ -1547,7 +1751,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                   disabled={refineBusy}
                   onClick={() => executeCommit("publish")}
                 >
-                  确认并发布产品
+                  确认并发布
                 </button>
               </>
             ) : (
@@ -1567,12 +1771,16 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
       {closeConfirmOpen && (
         <div className="pdp-submask" onClick={() => setCloseConfirmOpen(false)}>
           <div className="pdp-subdialog" onClick={(e) => e.stopPropagation()}>
-            <h3>{phase === "ready" ? "当前生成的详情尚未保存或发布" : "关闭后将清空已填写内容"}</h3>
-            <p>确认放弃本次内容并关闭窗口吗？</p>
+            <h3>{phase === "ready" ? "尚未发布，是否暂存草稿箱？" : "放弃已填内容？"}</h3>
             <div className="pdp-subdialog-actions">
               <button type="button" className="pdp-btn" onClick={() => setCloseConfirmOpen(false)}>
                 继续编辑
               </button>
+              {phase === "ready" && (
+                <button type="button" className="pdp-btn is-primary" onClick={handleStashToDraftBox}>
+                  暂存并关闭
+                </button>
+              )}
               <button
                 type="button"
                 className="pdp-btn is-danger-outline"
@@ -1588,7 +1796,7 @@ export default function ProductCreateDialog({ open, onClose, onOpenEditor, onPub
                   onClose?.();
                 }}
               >
-                确认关闭
+                直接放弃
               </button>
             </div>
           </div>

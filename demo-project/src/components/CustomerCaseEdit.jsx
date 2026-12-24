@@ -640,6 +640,7 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
           tags: form.tags || [],
         }}
         onClose={() => setAiOpen(false)}
+        onStashed={() => setToast("已暂存至「AI 案例任务箱」")}
         onCommit={(draft, status) => {
           const next = {
             ...form,
@@ -652,7 +653,7 @@ export default function CustomerCaseEdit({ caseId, onBack }) {
             keywords: draft.keywords || "",
             seoDesc: draft.seoDesc || draft.summary,
             tags: draft.tags || form.tags || [],
-            aiTag: "AI优化",
+            aiTag: "",
           };
           if (editorRef.current) editorRef.current.innerHTML = draft.body;
           setAiUpdatedMeta(true);

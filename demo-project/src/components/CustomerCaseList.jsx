@@ -10,6 +10,13 @@ import {
 } from "../customerCaseStore";
 import { formatNow } from "../caseStudyEngine";
 import CaseAiDialog from "./CaseAiDialog";
+import CaseBatchWorkbenchModal from "./CaseBatchWorkbenchModal";
+import {
+  getCaseBatchBoxSummary,
+  getCaseBatchState,
+  startCaseBatchRun,
+  subscribeCaseBatchState,
+} from "../caseBatchStore";
 import { AiSpark } from "./Icons";
 import "./customer-case.css";
 
@@ -56,8 +63,20 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiSource, setAiSource] = useState("list");
   const [aiEngine, setAiEngine] = useState("local");
+  const [batchState, setBatchState] = useState(() => getCaseBatchState());
+  const [batchModal, setBatchModal] = useState({
+    open: false,
+    mode: "review",
+    rows: [],
+    focusItemId: "",
+    focusBatchId: "",
+  });
 
   useEffect(() => subscribeCases(() => setCases(getCases())), []);
+  useEffect(() => subscribeCaseBatchState(setBatchState), []);
+
+  const batchSummary = useMemo(() => getCaseBatchBoxSummary(batchState), [batchState]);
+  const pendingOptimizeMap = batchSummary.pendingOptimizeMap;
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -126,6 +145,20 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
     if (selected.length) return true;
     setToast("请先选择案例");
     return false;
+  }
+
+  function openBatchOptimize() {
+    setMenu(null);
+    if (!selected.length) {
+      setToast("请先在下方列表勾选需要优化的客户案例");
+      return;
+    }
+    const chosen = cases.filter((item) => Boolean(item.bin) === binMode && selected.includes(item.id));
+    if (!chosen.length) {
+      setToast("请先在下方列表勾选需要优化的客户案例");
+      return;
+    }
+    setBatchModal({ open: true, mode: "optimize_setup", rows: chosen });
   }
 
   function goPage(next) {
@@ -234,6 +267,17 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
           <AiSpark />
           AI 生成客户案例（真实Agent）
         </button>
+        {!binMode && (
+          <button
+            type="button"
+            className={`ccase-ai-entry${selected.length === 0 ? " is-idle" : ""}`}
+            title={selected.length === 0 ? "请先在列表中勾选要优化的客户案例" : `批量优化已勾选的 ${selected.length} 篇案例`}
+            onClick={openBatchOptimize}
+          >
+            <AiSpark />
+            {selected.length > 0 ? `AI 批量优化 (${selected.length})` : "AI 批量优化"}
+          </button>
+        )}
         <button
           type="button"
           className={`ccase-plain${binMode ? " is-on" : ""}`}
@@ -269,13 +313,32 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
             </div>
           )}
         </div>
+        {!binMode && (
+          <button
+            type="button"
+            className={`ccase-taskbox-btn${batchSummary.pendingCount > 0 || batchSummary.running ? "" : " is-empty"}`}
+            style={{ marginLeft: "auto" }}
+            onClick={() => setBatchModal({ open: true, mode: "review", rows: [], focusItemId: "", focusBatchId: "" })}
+          >
+            {batchSummary.running ? (
+              <>
+                <i className="pl-spin" aria-hidden />
+                处理中 ({batchSummary.runningCount})
+              </>
+            ) : batchSummary.pendingCount > 0 ? (
+              `AI 案例任务箱 (${batchSummary.pendingCount})`
+            ) : (
+              "AI 案例任务箱"
+            )}
+          </button>
+        )}
       </div>
 
       <div className="sms-table-wrap">
         <table className="ccase-table">
           <thead>
             <tr>
-              <th style={{ width: 42 }}>
+              <th>
                 <input className="ccase-check" type="checkbox" checked={pageAll} onChange={togglePage} aria-label="全选当页" />
               </th>
               {COLUMNS.map(([key, label]) => (
@@ -290,7 +353,7 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
                   </button>
                 </th>
               ))}
-              <th style={{ width: 110 }}>操作</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -319,7 +382,23 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
                 <td className="ccase-name">
                   <div className="ccase-name-cell">
                     <span className="ccase-ellipsis" title={item.name}>{item.name}</span>
-                    {item.aiTag ? <span className="ccase-ai-badge">{item.aiTag}</span> : null}
+                    {!binMode && pendingOptimizeMap.has(item.id) && (
+                      <button
+                        type="button"
+                        className="pl-v2-badge is-pending-review"
+                        onClick={() =>
+                          setBatchModal({
+                            open: true,
+                            mode: "review",
+                            rows: [],
+                            focusItemId: pendingOptimizeMap.get(item.id).id,
+                            focusBatchId: "",
+                          })
+                        }
+                      >
+                        优化稿待审
+                      </button>
+                    )}
                   </div>
                 </td>
                 <td><span className="ccase-ellipsis" title={item.createdAt}>{item.createdAt}</span></td>
@@ -451,6 +530,11 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
         entrySource={aiSource}
         onClose={() => setAiOpen(false)}
         onOpenCase={(id) => onOpen(id)}
+        onHandOffToBatch={(bundle) => {
+          const { batchId } = startCaseBatchRun(bundle);
+          setBatchModal({ open: true, mode: "review", rows: [], focusItemId: "", focusBatchId: batchId });
+        }}
+        onStashed={() => setToast("已暂存至 AI 案例任务箱")}
         onCommit={(draft, status) => {
           if (status === "applied") return null;
           const saved = saveCase({
@@ -463,7 +547,6 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
             seoDesc: draft.seoDesc,
             tags: draft.tags || [],
             cover: draft.cover || false,
-            aiTag: "AI生成",
             status,
             visible: status === "published",
             publishedAt: status === "published" ? formatNow() : "",
@@ -474,6 +557,24 @@ export default function CustomerCaseList({ onOpen, onCreate }) {
               : "案例已保存为草稿（草稿暂不计入 AI Ready 达标）",
           );
           return saved;
+        }}
+      />
+      <CaseBatchWorkbenchModal
+        open={batchModal.open}
+        initialMode={batchModal.mode}
+        targetRows={batchModal.rows}
+        focusItemId={batchModal.focusItemId}
+        focusBatchId={batchModal.focusBatchId}
+        onClose={() => setBatchModal((prev) => ({ ...prev, open: false, focusItemId: "", focusBatchId: "" }))}
+        onOpenCase={(id) => onOpen(id)}
+        onBatchCommitted={(res) => {
+          if (!res?.records?.length) return;
+          setSelected([]);
+          const parts = [];
+          if (res.createdPublishedCount) parts.push(`新发布 ${res.createdPublishedCount} 篇`);
+          if (res.createdDraftCount) parts.push(`转草稿 ${res.createdDraftCount} 篇`);
+          if (res.updatedCount) parts.push(`覆盖更新 ${res.updatedCount} 篇`);
+          setToast(parts.length ? `已完成：${parts.join("，")}` : `已提交 ${res.records.length} 篇案例`);
         }}
       />
       {toast ? <div className="ccase-toast" role="status">{toast}</div> : null}

@@ -1249,26 +1249,26 @@
 }
 
 .pl-table {
-  font-size: 14px;
-  min-width: 960px;
+  font-size: 13px;
+  min-width: 720px;
+  table-layout: fixed;
 }
 
 .pl-table th {
-  height: 48px;
+  height: 44px;
+  padding: 0 8px;
   background: #f8f8f8;
   color: #666;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
 }
 
 .pl-table td {
   white-space: nowrap;
-}
-
-.pl-table td {
-  height: 58px;
-  font-size: 14px;
+  height: 54px;
+  padding: 8px;
+  font-size: 13px;
   color: #606266;
   background: #fff;
 }
@@ -1351,7 +1351,7 @@
 .pl-op {
   display: inline-flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   position: relative;
 }
 
@@ -1359,7 +1359,7 @@
   border: none;
   background: none;
   color: #3989ff;
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
   padding: 0;
   display: inline-flex;

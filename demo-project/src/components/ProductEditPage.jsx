@@ -64,6 +64,7 @@ export default function ProductEditPage({
   const [publishedBanner, setPublishedBanner] = useState(null);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [thinOpen, setThinOpen] = useState(false);
+  const [stashNotice, setStashNotice] = useState("");
   const attachFileRef = useRef(null);
 
   const title = product?.title ?? "";
@@ -99,6 +100,12 @@ export default function ProductEditPage({
     setAppliedMeta(null);
     setPublishedBanner(null);
   }, [product?.bizId]);
+
+  useEffect(() => {
+    if (!stashNotice) return undefined;
+    const t = window.setTimeout(() => setStashNotice(""), 2400);
+    return () => window.clearTimeout(t);
+  }, [stashNotice]);
 
   function openAiModalFromButton() {
     if (aiOptimizeButtonState.disabled) return;
@@ -1003,7 +1010,10 @@ export default function ProductEditPage({
         onClose={() => setAiModalOpen(false)}
         onApply={handleApplyFromModal}
         onDirectPublish={handleDirectPublishFromModal}
+        onStashed={() => setStashNotice("已暂存至产品列表「AI 草稿箱」")}
       />
+
+      {stashNotice ? <div className="pl-toast" role="status">{stashNotice}</div> : null}
 
       {thinOpen && (
         <div className="pdp-submask" onClick={() => setThinOpen(false)}>

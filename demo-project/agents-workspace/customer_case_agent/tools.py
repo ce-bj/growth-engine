@@ -279,11 +279,23 @@ async def get_case_draft_state(trace_id: str = "") -> ToolChunk:
 
 def _finish(turn, ast: dict[str, Any], *, repaired: bool, removed: int) -> dict[str, Any]:
     contact = "400-800-1960" in turn.archive_text or "方案咨询" in turn.archive_text
+    compile_ctx = {
+        "images": dict(turn.images),
+        "productIds": list(turn.product_ids),
+        "enabledContact": contact,
+        "displayName": turn.display_name,
+        "industryLabel": turn.industry_label,
+    }
     html = compile_html(
         ast,
         images=turn.images,
         product_ids=turn.product_ids,
         enabled_contact=contact,
+        layout_style=turn.layout_style,
+        theme_color=turn.theme_color,
+        keep_images_in_plain=turn.keep_images_in_plain,
+        display_name=turn.display_name,
+        industry_label=turn.industry_label,
     )
     result = {
         "ok": True,
@@ -292,6 +304,9 @@ def _finish(turn, ast: dict[str, Any], *, repaired: bool, removed: int) -> dict[
         "title": ast["title"],
         "summary": ast["summary"],
         "bodyHtml": html,
+        "layoutStyle": turn.layout_style,
+        "themeColor": turn.theme_color,
+        "keepImagesInPlain": turn.keep_images_in_plain,
         "seo": ast["seo"],
         "tags": ast["tags"],
         "changeSummary": ast["changeSummary"],
@@ -302,10 +317,48 @@ def _finish(turn, ast: dict[str, Any], *, repaired: bool, removed: int) -> dict[
         "removedComplianceCount": removed,
         "repaired": repaired,
         "ast": ast,
+        "compileContext": compile_ctx,
     }
-    turn.result = {k: v for k, v in result.items() if k != "ast"}
+    turn.result = {k: v for k, v in result.items() if k not in {"ast", "compileContext"}}
     remember(turn.trace_id, result)
     return result
+
+
+def rerender_cached_case(
+    trace_id: str,
+    *,
+    layout_style: str = "case_review",
+    theme_color: str = "#2563eb",
+    keep_images_in_plain: bool = True,
+) -> dict[str, Any]:
+    """进程内 0 模型调用、0 Token 重编译已缓存的案例 AST，实现预览与任务箱实时秒切版式。"""
+    cached = recall(str(trace_id or "").strip())
+    if not cached or not isinstance(cached.get("ast"), dict):
+        return {"ok": False, "error": "未找到该案例的语义缓存，请重新生成后再切换样式"}
+    ctx = cached.get("compileContext") or {}
+    html = compile_html(
+        cached["ast"],
+        images=ctx.get("images") or {},
+        product_ids=ctx.get("productIds") or [],
+        enabled_contact=bool(ctx.get("enabledContact", True)),
+        layout_style=layout_style,
+        theme_color=theme_color,
+        keep_images_in_plain=keep_images_in_plain,
+        display_name=str(ctx.get("displayName") or ""),
+        industry_label=str(ctx.get("industryLabel") or ""),
+    )
+    cached["bodyHtml"] = html
+    cached["layoutStyle"] = layout_style
+    cached["themeColor"] = theme_color
+    cached["keepImagesInPlain"] = bool(keep_images_in_plain)
+    return {
+        "ok": True,
+        "traceId": trace_id,
+        "bodyHtml": html,
+        "layoutStyle": layout_style,
+        "themeColor": theme_color,
+        "keepImagesInPlain": bool(keep_images_in_plain),
+    }
 
 
 async def compile_and_validate_case(case_ast_json: str) -> ToolChunk:

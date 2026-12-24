@@ -148,6 +148,16 @@ def build_turn(payload: dict[str, Any]) -> TurnContext:
     l1 = "\n".join(part for part in l1_parts if part.strip())
     companies = [name for name in find_companies(l1) if name != display]
     corpus = "\n".join([l1, archive, products])
+    layout_style = str(payload.get("layoutStyle") or form.get("layoutStyle") or "case_review").strip()
+    theme_color = str(payload.get("themeColor") or form.get("themeColor") or "#2563eb").strip()
+    keep_images_raw = payload.get("keepImagesInPlain")
+    if keep_images_raw is None:
+        keep_images_raw = form.get("keepImagesInPlain", True)
+    industry_label = (
+        str(form.get("industry") or "").strip()
+        or (str((source.get("categories") or [""])[0] or "").strip() if use_source else "")
+        or (str((form.get("categories") or [""])[0] or "").strip())
+    )
     return TurnContext(
         trace_id=trace_id,
         mode=mode,
@@ -162,6 +172,10 @@ def build_turn(payload: dict[str, Any]) -> TurnContext:
         archive_text=archive,
         product_text=products,
         allow_web_search=bool(form.get("enableWebSearch")),
+        layout_style=layout_style,
+        theme_color=theme_color,
+        keep_images_in_plain=bool(keep_images_raw),
+        industry_label=industry_label,
     )
 
 

@@ -536,29 +536,75 @@ def scrub(ast: dict[str, Any], *, corpus: str, anonymous: bool, company_names: l
     return ast
 
 
-def _figure(image: dict[str, str], alt: str, caption: str) -> str:
+_THEME_PALETTES: dict[str, dict[str, str]] = {
+    "#2563eb": {"accent": "#2563eb", "tint": "#eff6ff", "border": "#bfdbfe", "ink": "#1d4ed8"},
+    "#334155": {"accent": "#334155", "tint": "#f8fafc", "border": "#cbd5e1", "ink": "#0f172a"},
+    "#dc2626": {"accent": "#dc2626", "tint": "#fef2f2", "border": "#fecaca", "ink": "#b91c1c"},
+    "#059669": {"accent": "#059669", "tint": "#ecfdf5", "border": "#a7f3d0", "ink": "#047857"},
+    "#b45309": {"accent": "#b45309", "tint": "#fffbeb", "border": "#fde68a", "ink": "#92400e"},
+}
+
+
+def _palette(theme_color: str) -> dict[str, str]:
+    key = str(theme_color or "#2563eb").strip().lower()
+    return _THEME_PALETTES.get(key, _THEME_PALETTES["#2563eb"])
+
+
+def _normalize_style(layout_style: str) -> str:
+    val = str(layout_style or "case_review").strip().lower()
+    if val in {"native_html", "plain_text", "case_review"}:
+        return val
+    return "case_review"
+
+
+def _figure(image: dict[str, str], alt: str, caption: str, *, mode: str = "case_review") -> str:
     src = image.get("url") or ""
     alt_text = alt or image.get("caption") or "项目现场"
     cap = caption or image.get("caption") or ""
+    if mode == "native_html":
+        fig = f'<figure><img src="{_esc(src)}" alt="{_esc(alt_text)}" style="max-width:100%;height:auto;" />'
+        if cap:
+            fig += f"<figcaption>{_esc(cap)}</figcaption>"
+        return fig + "</figure>"
+    if mode == "plain_text":
+        fig = f'<p><img src="{_esc(src)}" alt="{_esc(alt_text)}" style="max-width:100%;height:auto;display:block;" /></p>'
+        if cap:
+            fig += f"<p>{_esc(cap)}</p>"
+        return fig
     fig = (
-        '<figure style="margin:14px 0 6px;">'
+        '<figure style="margin:16px 0;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">'
         f'<img src="{_esc(src)}" alt="{_esc(alt_text)}" '
-        'style="max-width:100%;height:auto;border-radius:6px;display:block;" />'
+        'style="max-width:100%;height:auto;border-radius:6px;display:block;margin:0 auto;" />'
     )
     if cap:
         fig += (
-            '<figcaption style="margin-top:6px;font-size:12px;line-height:1.6;color:#64748b;">'
+            '<figcaption style="margin-top:8px;font-size:12.5px;line-height:1.6;color:#64748b;text-align:center;">'
             f"{_esc(cap)}</figcaption>"
         )
     return fig + "</figure>"
 
 
-def _paragraph(text: str) -> str:
-    return f'<p style="margin:0 0 12px;font-size:15px;line-height:1.85;color:#334155;">{_esc(text)}</p>'
+def _paragraph(text: str, *, mode: str = "case_review") -> str:
+    if mode == "native_html":
+        return f"<p>{_esc(text)}</p>"
+    if mode == "plain_text":
+        return f'<p style="margin:0 0 10px;line-height:1.8;">{_esc(text)}</p>'
+    return f'<p style="margin:0 0 12px;font-size:14.5px;line-height:1.85;color:#334155;">{_esc(text)}</p>'
 
 
-def _section_html(section: dict[str, Any], figures: list[str]) -> str:
-    body = [_paragraph(para) for para in section["paragraphs"]]
+def _heading(text: str, *, mode: str, pal: dict[str, str]) -> str:
+    if mode == "native_html":
+        return f"<h2>{_esc(text)}</h2>"
+    if mode == "plain_text":
+        return f'<p style="margin:16px 0 6px;"><strong>【{_esc(text)}】</strong></p>'
+    return (
+        f'<h2 style="margin:22px 0 10px;padding-left:11px;border-left:4px solid {pal["accent"]};'
+        f'font-size:16px;font-weight:600;line-height:1.45;color:#0f172a;">{_esc(text)}</h2>'
+    )
+
+
+def _section_html(section: dict[str, Any], figures: list[str], *, mode: str, pal: dict[str, str]) -> str:
+    body = [_paragraph(para, mode=mode) for para in section["paragraphs"]]
     if section["layout"] == "table" and isinstance(section.get("table"), dict):
         headers = [str(cell) for cell in section["table"].get("headers") or []]
         for row in section["table"].get("rows") or []:
@@ -570,15 +616,69 @@ def _section_html(section: dict[str, Any], figures: list[str]) -> str:
                 label = headers[index] if index < len(headers) else ""
                 pieces.append(f"{label}：{cell_text}" if label else cell_text)
             if pieces:
-                body.append(_paragraph("。".join(pieces) + "。"))
-    for bullet in section["bullets"]:
-        body.append(_paragraph(bullet))
+                body.append(_paragraph("。".join(pieces) + "。", mode=mode))
+    if section["bullets"]:
+        if mode == "plain_text":
+            for bullet in section["bullets"]:
+                body.append(_paragraph(f"• {bullet}", mode=mode))
+        elif mode == "native_html":
+            items = "".join(f"<li>{_esc(b)}</li>" for b in section["bullets"])
+            body.append(f"<ul>{items}</ul>")
+        else:
+            items = "".join(f'<li style="margin-bottom:6px;line-height:1.8;">{_esc(b)}</li>' for b in section["bullets"])
+            body.append(f'<ul style="margin:0 0 12px;padding-left:20px;color:#334155;font-size:14.5px;">{items}</ul>')
     body.extend(figures)
     if not body:
         return ""
+    return f'{_heading(section["heading"], mode=mode, pal=pal)}{"".join(body)}'
+
+
+def _overview_block(
+    *,
+    mode: str,
+    pal: dict[str, str],
+    display_name: str,
+    industry_label: str,
+    chosen_products: list[dict[str, Any]],
+    summary: str,
+) -> str:
+    rows: list[tuple[str, str]] = []
+    if display_name:
+        rows.append(("客户主体", display_name))
+    if industry_label:
+        rows.append(("所属行业", industry_label))
+    if chosen_products:
+        rows.append(("交付方案", " / ".join(p["name"] for p in chosen_products)))
+    if not rows:
+        return ""
+    if mode == "native_html":
+        tr_html = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows)
+        return f"<table><tbody>{tr_html}</tbody></table>"
+    if mode == "plain_text":
+        lines = "".join(
+            f'<p style="margin:0 0 6px;line-height:1.75;">• {_esc(k)}：{_esc(v)}</p>' for k, v in rows
+        )
+        return f'<p style="margin:0 0 6px;"><strong>【项目速览】</strong></p>{lines}'
+
+    cells = "".join(
+        f'<div style="padding:8px 10px;background:#ffffff;border:1px solid {pal["border"]};border-radius:6px;">'
+        f'<div style="font-size:11.5px;color:#64748b;margin-bottom:2px;">{_esc(k)}</div>'
+        f'<div style="font-size:13.5px;font-weight:600;color:#0f172a;line-height:1.45;">{_esc(v)}</div>'
+        "</div>"
+        for k, v in rows
+    )
+    summary_strip = (
+        f'<p style="margin:10px 0 0;padding-top:10px;border-top:1px dashed {pal["border"]};'
+        f'font-size:13.5px;line-height:1.75;color:#334155;">{_esc(summary)}</p>'
+        if summary
+        else ""
+    )
     return (
-        f'<h2 style="margin:20px 0 8px;font-size:16px;font-weight:600;line-height:1.5;color:#0f172a;">{_esc(section["heading"])}</h2>'
-        f"{''.join(body)}"
+        f'<div style="margin:0 0 18px;padding:14px 16px;background:{pal["tint"]};'
+        f'border:1px solid {pal["border"]};border-radius:8px;">'
+        f'<div style="font-size:12.5px;font-weight:600;color:{pal["ink"]};margin-bottom:10px;">项目速览</div>'
+        f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;">{cells}</div>'
+        f"{summary_strip}</div>"
     )
 
 
@@ -588,44 +688,16 @@ def compile_html(
     images: dict[str, dict[str, str]],
     product_ids: list[str],
     enabled_contact: bool,
+    layout_style: str = "case_review",
+    theme_color: str = "#2563eb",
+    keep_images_in_plain: bool = True,
+    display_name: str = "",
+    industry_label: str = "",
 ) -> str:
-    parts: list[str] = []
-    figures_by_section: dict[str, list[str]] = {}
-    used = set()
-    for placement in ast["imagePlacements"]:
-        image = images.get(placement["imageId"])
-        if not image:
-            continue
-        used.add(placement["imageId"])
-        figures_by_section.setdefault(placement["sectionId"], []).append(
-            _figure(image, placement["alt"], placement["caption"])
-        )
-    leftover = [
-        _figure(images[image_id], images[image_id].get("caption") or "项目实拍", images[image_id].get("caption") or "")
-        for image_id in images
-        if image_id not in used
-    ]
-    for index, section in enumerate(ast["sections"]):
-        figures = figures_by_section.pop(section["id"], [])
-        if index == len(ast["sections"]) - 1:
-            figures.extend(leftover)
-            leftover = []
-        parts.append(_section_html(section, figures))
-    if leftover:
-        parts.append(
-            '<h2 style="margin:20px 0 8px;font-size:16px;font-weight:600;line-height:1.5;color:#0f172a;">项目实拍</h2>'
-            + "".join(leftover)
-        )
-    quote = ast.get("customerQuote")
-    if quote:
-        who = f'（{quote["attribution"]}）' if quote["attribution"] else ""
-        parts.append(_paragraph(f'客户原话：“{quote["text"]}”{who}'))
-    if ast["faq"]:
-        parts.append(
-            '<h2 style="margin:20px 0 8px;font-size:16px;font-weight:600;line-height:1.5;color:#0f172a;">采购方常问</h2>'
-        )
-        for item in ast["faq"]:
-            parts.append(_paragraph(f"问：{item['q']} 答：{item['a']}"))
+    mode = _normalize_style(layout_style)
+    pal = _palette(theme_color)
+    include_images = mode != "plain_text" or bool(keep_images_in_plain)
+
     chosen = []
     for pid in list(dict.fromkeys([*ast["recommendedProductIds"], *product_ids])):
         item = product_by_id(pid)
@@ -633,20 +705,129 @@ def compile_html(
             chosen.append(item)
         if len(chosen) >= 3:
             break
-    if chosen:
-        parts.append(
-            '<h2 style="margin:20px 0 8px;font-size:16px;font-weight:600;line-height:1.5;color:#0f172a;">相关产品</h2>'
-        )
-        for item in chosen:
-            parts.append(
-                '<p style="margin:0 0 8px;font-size:15px;line-height:1.85;color:#334155;">'
-                f'<a href="{_esc(item["href"])}" style="color:#1d4ed8;text-decoration:none;">{_esc(item["name"])}</a>'
-                f'：{_esc(item["spec"])}</p>'
+
+    parts: list[str] = []
+    overview = _overview_block(
+        mode=mode,
+        pal=pal,
+        display_name=display_name,
+        industry_label=industry_label,
+        chosen_products=chosen,
+        summary=str(ast.get("summary") or "").strip(),
+    )
+    if overview:
+        parts.append(overview)
+
+    figures_by_section: dict[str, list[str]] = {}
+    used = set()
+    if include_images:
+        for placement in ast["imagePlacements"]:
+            image = images.get(placement["imageId"])
+            if not image:
+                continue
+            used.add(placement["imageId"])
+            figures_by_section.setdefault(placement["sectionId"], []).append(
+                _figure(image, placement["alt"], placement["caption"], mode=mode)
             )
+    leftover = (
+        [
+            _figure(
+                images[image_id],
+                images[image_id].get("caption") or "项目实拍",
+                images[image_id].get("caption") or "",
+                mode=mode,
+            )
+            for image_id in images
+            if image_id not in used
+        ]
+        if include_images
+        else []
+    )
+    for index, section in enumerate(ast["sections"]):
+        figures = figures_by_section.pop(section["id"], [])
+        if index == len(ast["sections"]) - 1:
+            figures.extend(leftover)
+            leftover = []
+        parts.append(_section_html(section, figures, mode=mode, pal=pal))
+    if leftover:
+        parts.append(_heading("项目实拍", mode=mode, pal=pal) + "".join(leftover))
+
+    quote = ast.get("customerQuote")
+    if quote:
+        who = f'—— {quote["attribution"]}' if quote["attribution"] else ""
+        if mode == "native_html":
+            parts.append(
+                f'<blockquote><p>“{_esc(quote["text"])}”</p>'
+                + (f"<p>{_esc(who)}</p>" if who else "")
+                + "</blockquote>"
+            )
+        elif mode == "plain_text":
+            parts.append(_paragraph(f'客户评价：“{quote["text"]}” {who}'.strip(), mode=mode))
+        else:
+            parts.append(
+                f'<blockquote style="margin:18px 0;padding:14px 16px;background:{pal["tint"]};'
+                f'border-left:4px solid {pal["accent"]};border-radius:0 8px 8px 0;">'
+                f'<p style="margin:0;font-size:14.5px;line-height:1.8;color:#0f172a;">“{_esc(quote["text"])}”</p>'
+                + (
+                    f'<p style="margin:6px 0 0;font-size:12.5px;color:#64748b;">{_esc(who)}</p>'
+                    if who
+                    else ""
+                )
+                + "</blockquote>"
+            )
+
+    if ast["faq"]:
+        parts.append(_heading("采购方常问", mode=mode, pal=pal))
+        for item in ast["faq"]:
+            if mode == "native_html":
+                parts.append(f"<p><strong>问：{_esc(item['q'])}</strong></p><p>答：{_esc(item['a'])}</p>")
+            elif mode == "plain_text":
+                parts.append(_paragraph(f"问：{item['q']} 答：{item['a']}", mode=mode))
+            else:
+                parts.append(
+                    '<div style="margin:0 0 10px;padding:12px 14px;background:#f8fafc;'
+                    'border:1px solid #e2e8f0;border-radius:6px;">'
+                    f'<div style="font-size:14px;font-weight:600;color:#0f172a;margin-bottom:4px;">问：{_esc(item["q"])}</div>'
+                    f'<div style="font-size:13.5px;line-height:1.75;color:#475569;">答：{_esc(item["a"])}</div>'
+                    "</div>"
+                )
+
+    if chosen:
+        parts.append(_heading("相关产品与方案", mode=mode, pal=pal))
+        if mode == "native_html":
+            lis = "".join(
+                f'<li><a href="{_esc(item["href"])}">{_esc(item["name"])}</a>：{_esc(item["spec"])}</li>'
+                for item in chosen
+            )
+            parts.append(f"<ul>{lis}</ul>")
+        elif mode == "plain_text":
+            for item in chosen:
+                parts.append(_paragraph(f"• {item['name']}：{item['spec']}", mode=mode))
+        else:
+            cards = "".join(
+                '<div style="margin:0 0 8px;padding:10px 14px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">'
+                f'<a href="{_esc(item["href"])}" style="color:{pal["ink"]};font-weight:600;text-decoration:none;font-size:14px;">{_esc(item["name"])}</a>'
+                f'<div style="margin-top:3px;font-size:13px;line-height:1.65;color:#475569;">{_esc(item["spec"])}</div>'
+                "</div>"
+                for item in chosen
+            )
+            parts.append(cards)
+
     if enabled_contact:
-        parts.append(
-            _paragraph(f'{ARCHIVE["brand"]}方案咨询：电话 {ARCHIVE["phone"]}。可按本次案例的工况继续核对配置范围。')
-        )
+        contact_text = f'{ARCHIVE["brand"]}方案咨询：电话 {ARCHIVE["phone"]}。可按本次案例的工况继续核对配置范围。'
+        if mode == "case_review":
+            parts.append(
+                f'<div style="margin-top:16px;padding:12px 14px;background:{pal["tint"]};'
+                f'border:1px solid {pal["border"]};border-radius:6px;font-size:13.5px;color:#334155;">'
+                f"{_esc(contact_text)}</div>"
+            )
+        else:
+            parts.append(_paragraph(contact_text, mode=mode))
+
+    if mode == "native_html":
+        return "".join(parts)
+    if mode == "plain_text":
+        return '<div style="line-height:1.8;">' + "".join(parts) + "</div>"
     return (
         '<div style="font-family:Segoe UI,Microsoft YaHei,sans-serif;color:#1e293b;line-height:1.8;">'
         + "".join(parts)

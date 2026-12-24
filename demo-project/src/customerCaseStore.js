@@ -242,7 +242,9 @@ function loadInitialCases() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length) return parsed;
+      if (Array.isArray(parsed) && parsed.length) {
+        return parsed.map((item) => (item.aiTag ? { ...item, aiTag: "" } : item));
+      }
     }
   } catch {
     /* ignore */
@@ -303,9 +305,9 @@ export function saveCase(draft) {
       seoTitle: draft.name || "",
       keywords: categories[0] || "",
       seoDesc: draft.summary || "",
-      aiTag: "",
       ...draft,
-      id: `c${Date.now()}`,
+      aiTag: "",
+      id: `c${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       status,
       categories,
       tags,
@@ -320,7 +322,7 @@ export function saveCase(draft) {
   let saved = null;
   cases = cases.map((item) => {
     if (item.id !== draft.id) return item;
-    saved = { ...item, ...draft, categories, tags, updatedAt: now };
+    saved = { ...item, ...draft, aiTag: "", categories, tags, updatedAt: now };
     return saved;
   });
   emit();
@@ -333,7 +335,7 @@ export function duplicateCase(id) {
   const now = stamp();
   const row = {
     ...found,
-    id: `c${Date.now()}`,
+    id: `c${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     name: `${found.name}（副本）`,
     status: "draft",
     publishedAt: "",
@@ -341,6 +343,7 @@ export function duplicateCase(id) {
     createdAt: now,
     updatedAt: now,
     bin: false,
+    aiTag: "",
     categories: [...(found.categories || [])],
     tags: [...(found.tags || [])],
   };

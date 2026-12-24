@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AiSpark } from "./Icons";
+import CaseSplitConfirmView from "./CaseSplitConfirmView";
+import CaseLayoutStylePicker from "./CaseLayoutStylePicker";
+import { buildCaseSplitBundle, stashSingleCaseDraft } from "../caseBatchStore";
 import {
   CASE_CATEGORIES,
   CASE_DEMO_PRESETS,
@@ -16,6 +19,7 @@ import {
   optimizeCaseDraft,
   predictCreateTier,
   refineCaseDraft,
+  rerenderCaseHtml,
 } from "../caseStudyEngine";
 import {
   createCaseTraceId,
@@ -26,6 +30,7 @@ import {
   analyzeCaseMaterial,
   fetchCaseActivity,
   fetchCaseAgentHealth,
+  rerenderCustomerCase,
   runCustomerCaseAgent,
 } from "../caseAgentClient";
 
@@ -46,6 +51,9 @@ function createEmptyForm() {
     industryRule: "transport",
     isProjectCompleted: true,
     enableWebSearch: true,
+    layoutStyle: "case_review",
+    themeColor: "#2563eb",
+    keepImagesInPlain: true,
     images: [],
   };
 }
@@ -82,12 +90,14 @@ export default function CaseAiDialog({
   onClose,
   onCommit,
   onOpenCase,
+  onHandOffToBatch,
+  onStashed,
   engine = "local",
 }) {
   const optimize = mode === "optimize";
   const realAgent = engine === "real";
 
-  // 'idle'（填单） -> 'picking'（多案例单选确认） -> 'generating'（生成进度） -> 'ready'（预览确认）
+  // 'idle'（填单） -> 'picking'（多案例拆条确认） -> 'generating'（生成进度） -> 'ready'（预览确认）
   const [phase, setPhase] = useState("idle");
 
   // 录入表单（新建态双 Tab：'detail' 详细模式（默认） | 'simple' 极简模式）
@@ -103,10 +113,12 @@ export default function CaseAiDialog({
 
   const [extra, setExtra] = useState("");
 
-  // 多案例识别与拆条状态（方案1）
+  // 多案例识别与统一拆案例清单状态
   const [analyzing, setAnalyzing] = useState(false);
-  const [detectedCases, setDetectedCases] = useState([]);
-  const [pickedCaseId, setPickedCaseId] = useState("");
+  const [splitItems, setSplitItems] = useState([]);
+  const [splitSelectedIds, setSplitSelectedIds] = useState([]);
+  const [splitUnassignedImages, setSplitUnassignedImages] = useState([]);
+  const [splitSourceSummary, setSplitSourceSummary] = useState("");
   const [pickPurpose, setPickPurpose] = useState("generate"); // 'generate' | 'extract'
   const [uploadedFileFlag, setUploadedFileFlag] = useState(false);
   const pickedRawRef = useRef("");
@@ -126,6 +138,7 @@ export default function CaseAiDialog({
   const [phonePreview, setPhonePreview] = useState(false);
   const [refineInput, setRefineInput] = useState("");
   const [refineBusy, setRefineBusy] = useState(false);
+  const [styleSwitching, setStyleSwitching] = useState(false);
   const [refineNotice, setRefineNotice] = useState("");
   const [activityLines, setActivityLines] = useState([]);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
@@ -243,8 +256,10 @@ export default function CaseAiDialog({
     setEnabledL2(CASE_SITE_ARCHIVE.fields.map((f) => f.key));
     setExtra("");
     setAnalyzing(false);
-    setDetectedCases([]);
-    setPickedCaseId("");
+    setSplitItems([]);
+    setSplitSelectedIds([]);
+    setSplitUnassignedImages([]);
+    setSplitSourceSummary("");
     setPickPurpose("generate");
     setUploadedFileFlag(false);
     pickedRawRef.current = "";
@@ -260,6 +275,7 @@ export default function CaseAiDialog({
     setPhonePreview(false);
     setRefineInput("");
     setRefineBusy(false);
+    setStyleSwitching(false);
     setRefineNotice("");
     setActivityLines([]);
     setCloseConfirmOpen(false);
@@ -337,46 +353,55 @@ export default function CaseAiDialog({
     const presetForm = preset.form || preset.data || {};
     pickedRawRef.current = "";
     setUploadedFileFlag(false);
+    const keepStyle = (prev) => ({
+      layoutStyle: prev.layoutStyle,
+      themeColor: prev.themeColor,
+      keepImagesInPlain: prev.keepImagesInPlain,
+    });
     if (preset.id === "preset-multi") {
       if (formTab === "detail") {
-        setForm({
+        setForm((prev) => ({
           ...createEmptyForm(),
+          ...keepStyle(prev),
           ...presetForm,
           industry: "智慧交通",
           rawMaterial: "",
           challenge: presetForm.rawMaterial || "",
           images: [],
-        });
+        }));
         setRawOpen(false);
       } else {
-        setForm({
+        setForm((prev) => ({
           ...createEmptyForm(),
+          ...keepStyle(prev),
           ...presetForm,
           images: [],
-        });
+        }));
       }
       setUploadNotice("已填入 3 篇案例");
       setError("");
       return;
     }
     if (preset.id === "preset-b") {
-      setForm({
+      setForm((prev) => ({
         ...createEmptyForm(),
+        ...keepStyle(prev),
         ...presetForm,
         rawMaterial: presetForm.rawMaterial || presetForm.challenge || "",
         images: [],
-      });
+      }));
       setFormTab("simple");
       setRawOpen(false);
       setUploadNotice("");
       setError("");
       return;
     }
-    setForm({
+    setForm((prev) => ({
       ...createEmptyForm(),
+      ...keepStyle(prev),
       ...presetForm,
       images: [],
-    });
+    }));
     setFormTab("detail");
     setRawOpen(Boolean(presetForm.rawMaterial));
     setUploadNotice("");
@@ -531,8 +556,16 @@ export default function CaseAiDialog({
       }
       const res = await inspectMaterial(text, { extractFields: true });
       if (res.isMultiCase && res.cases.length >= 2) {
-        setDetectedCases(res.cases);
-        setPickedCaseId(res.cases[0].id);
+        const bundle = buildCaseSplitBundle({
+          detectedCases: res.cases,
+          uploadedImages: form.images,
+          baseForm: form,
+          sourceEngine: realAgent ? "real" : "local",
+        });
+        setSplitItems(bundle.items);
+        setSplitSelectedIds(bundle.items[0] ? [bundle.items[0].id] : []);
+        setSplitUnassignedImages(bundle.unassignedImages);
+        setSplitSourceSummary(bundle.sourceSummary);
         setPickPurpose("extract");
         setPhase("picking");
         return;
@@ -544,8 +577,27 @@ export default function CaseAiDialog({
   }
 
   async function confirmPickedCase() {
-    const chosen = detectedCases.find((item) => item.id === pickedCaseId) || detectedCases[0];
-    if (!chosen) return;
+    const selectedList = splitItems.filter((item) => splitSelectedIds.includes(item.id));
+    if (!selectedList.length) return;
+
+    // 勾选 >= 2 篇案例（且非提取填表）：直接无缝转入异步批量队列与案例任务箱
+    if (pickPurpose !== "extract" && selectedList.length >= 2 && onHandOffToBatch) {
+      onHandOffToBatch({
+        mode: "create",
+        items: selectedList,
+        engine: realAgent ? "real" : "local",
+        baseForm: form,
+        enabledL2,
+        layoutStyle: form.layoutStyle || "case_review",
+        themeColor: form.themeColor || "#2563eb",
+        keepImagesInPlain: form.keepImagesInPlain !== false,
+      });
+      onClose?.();
+      return;
+    }
+
+    // 仅勾选 1 篇案例：将清单中确认的脱敏称谓、分类、归属图片与切片带入单篇流程
+    const chosen = selectedList[0];
     const slice = String(chosen.rawSlice || chosen.brief || "").trim();
     pickedRawRef.current = slice;
     setUploadedFileFlag(false);
@@ -568,7 +620,16 @@ export default function CaseAiDialog({
             // 回退本地抽取
           }
         }
-        applyExtractedFields(fields || extractCaseFields(slice), slice, chosen.title);
+        const mergedFields = {
+          ...(fields || extractCaseFields(slice)),
+          anonymityMode: chosen.anonymityMode || "anonymous",
+          customerDisplayName: chosen.customerDisplayName || "",
+          categories: chosen.category ? [chosen.category] : [],
+        };
+        applyExtractedFields(mergedFields, slice, chosen.title);
+        if (chosen.images?.length) {
+          setForm((prev) => ({ ...prev, images: chosen.images }));
+        }
       } finally {
         setExtracting(false);
       }
@@ -582,14 +643,23 @@ export default function CaseAiDialog({
             rawMaterial: slice,
             challenge: "",
             outcomes: "",
-            industry: "",
+            industry: chosen.industry || "",
+            anonymityMode: chosen.anonymityMode || "anonymous",
+            customerDisplayName: chosen.customerDisplayName || "",
+            categories: chosen.category ? [chosen.category] : form.categories,
+            images: chosen.images?.length ? chosen.images : [],
             autoMatch: true,
           }
         : {
             ...form,
             rawMaterial: "",
             challenge: slice,
-            outcomes: "",
+            outcomes: chosen.outcomes || "",
+            industry: chosen.industry || form.industry,
+            anonymityMode: chosen.anonymityMode || "anonymous",
+            customerDisplayName: chosen.customerDisplayName || "",
+            categories: chosen.category ? [chosen.category] : form.categories,
+            images: chosen.images?.length ? chosen.images : [],
           };
     setForm(nextForm);
     executeGeneration(nextForm);
@@ -620,8 +690,16 @@ export default function CaseAiDialog({
         try {
           const res = await inspectMaterial(inspectText, { extractFields: false });
           if (res.isMultiCase && res.cases.length >= 2) {
-            setDetectedCases(res.cases);
-            setPickedCaseId(res.cases[0].id);
+            const bundle = buildCaseSplitBundle({
+              detectedCases: res.cases,
+              uploadedImages: activeForm.images,
+              baseForm: activeForm,
+              sourceEngine: realAgent ? "real" : "local",
+            });
+            setSplitItems(bundle.items);
+            setSplitSelectedIds(bundle.items.map((it) => it.id));
+            setSplitUnassignedImages(bundle.unassignedImages);
+            setSplitSourceSummary(bundle.sourceSummary);
             setPickPurpose("generate");
             setPhase("picking");
             return;
@@ -688,6 +766,9 @@ export default function CaseAiDialog({
         extra,
         enabledL2,
         existingTitles,
+        layoutStyle: activeForm.layoutStyle || "case_review",
+        themeColor: activeForm.themeColor || "#2563eb",
+        keepImagesInPlain: activeForm.keepImagesInPlain !== false,
       })
         .then((data) => {
           clearTimers();
@@ -697,6 +778,13 @@ export default function CaseAiDialog({
             title: (data.title || "").trim() || (optimize ? source?.name || "" : ""),
             summary: data.summary || "",
             body: data.bodyHtml || "",
+            canonicalBody: data.bodyHtml || "",
+            layoutStyle: data.layoutStyle || activeForm.layoutStyle || "case_review",
+            themeColor: data.themeColor || activeForm.themeColor || "#2563eb",
+            keepImagesInPlain:
+              typeof data.keepImagesInPlain === "boolean"
+                ? data.keepImagesInPlain
+                : activeForm.keepImagesInPlain !== false,
             categories: activeForm.categories?.length
               ? [...activeForm.categories]
               : [...(source?.categories || [])],
@@ -789,6 +877,9 @@ export default function CaseAiDialog({
           enabledL2Keys: enabledL2,
           existingTitles,
           traceId,
+          layoutStyle: activeForm.layoutStyle || "case_review",
+          themeColor: activeForm.themeColor || "#2563eb",
+          keepImagesInPlain: activeForm.keepImagesInPlain !== false,
         };
 
         let result;
@@ -802,8 +893,12 @@ export default function CaseAiDialog({
               language: activeForm.language,
               enableWebSearch: activeForm.enableWebSearch,
               industryRule: activeForm.industryRule,
+              layoutStyle: activeForm.layoutStyle || "case_review",
+              themeColor: activeForm.themeColor || "#2563eb",
+              keepImagesInPlain: activeForm.keepImagesInPlain !== false,
+              enabledL2Keys: enabledL2,
+              traceId,
             },
-            commonOptions,
           );
           lastGenContextRef.current = {
             lastInput: {
@@ -877,6 +972,84 @@ export default function CaseAiDialog({
     timersRef.current = nextTimers;
   }
 
+  async function handleSwitchPreviewStyle(patch) {
+    if (!draft || refineBusy || styleSwitching || isViewingV0) return;
+    const nextStyle = patch.layoutStyle || draft.layoutStyle || form.layoutStyle || "case_review";
+    const nextColor = patch.themeColor || draft.themeColor || form.themeColor || "#2563eb";
+    const nextKeep =
+      typeof patch.keepImagesInPlain === "boolean"
+        ? patch.keepImagesInPlain
+        : draft.keepImagesInPlain !== false;
+
+    patchForm({
+      layoutStyle: nextStyle,
+      themeColor: nextColor,
+      keepImagesInPlain: nextKeep,
+    });
+
+    if (realAgent && draft.traceId) {
+      setStyleSwitching(true);
+      try {
+        const res = await rerenderCustomerCase({
+          traceId: draft.traceId,
+          layoutStyle: nextStyle,
+          themeColor: nextColor,
+          keepImagesInPlain: nextKeep,
+        });
+        if (res?.ok && res.bodyHtml) {
+          syncedTokenRef.current = "";
+          setDraft((prev) => ({
+            ...prev,
+            body: res.bodyHtml,
+            layoutStyle: nextStyle,
+            themeColor: nextColor,
+            keepImagesInPlain: nextKeep,
+          }));
+          setRefineNotice(
+            `已 0 Token 切换为「${
+              nextStyle === "case_review"
+                ? "项目复盘风"
+                : nextStyle === "native_html"
+                  ? "官网原生排版"
+                  : "极简纯文本"
+            }」`,
+          );
+          return;
+        }
+      } catch {
+        // 缓存失效时自动降级本地无损重绘
+      } finally {
+        setStyleSwitching(false);
+      }
+    }
+
+    const latestBody = editorRef.current?.innerHTML || draft.body;
+    const rerendered = rerenderCaseHtml({
+      canonicalBody: draft.canonicalBody || latestBody,
+      currentBody: latestBody,
+      layoutStyle: nextStyle,
+      themeColor: nextColor,
+      keepImagesInPlain: nextKeep,
+    });
+    syncedTokenRef.current = "";
+    setDraft((prev) => ({
+      ...prev,
+      body: rerendered,
+      layoutStyle: nextStyle,
+      themeColor: nextColor,
+      keepImagesInPlain: nextKeep,
+    }));
+    setRefineNotice(
+      `已切换为「${
+        nextStyle === "case_review"
+          ? "项目复盘风"
+          : nextStyle === "native_html"
+            ? "官网原生排版"
+            : "极简纯文本"
+      }」`,
+    );
+  }
+
   function handleSelectVersion(version) {
     if (!draft) return;
     if (version.id === "v0") {
@@ -938,6 +1111,9 @@ export default function CaseAiDialog({
             source,
             extra,
             enabledL2,
+            layoutStyle: draft.layoutStyle || form.layoutStyle || "case_review",
+            themeColor: draft.themeColor || form.themeColor || "#2563eb",
+            keepImagesInPlain: draft.keepImagesInPlain !== false,
             currentDraft: {
               title: baseDraft.title,
               summary: baseDraft.summary,
@@ -1076,9 +1252,31 @@ export default function CaseAiDialog({
       tags: draft.tags || [],
       cover: draft.cover || source?.cover || "",
       status,
-      aiTag: optimize ? "AI优化" : "AI生成",
       traceId: draft.traceId,
     };
+  }
+
+  function handleStashToTaskBox() {
+    if (!draft) return;
+    const latestBody = isViewingV0
+      ? draft.body
+      : editorRef.current?.innerHTML || draft.body;
+    stashSingleCaseDraft({
+      mode: optimize ? "optimize" : "create",
+      engine: realAgent ? "real" : "local",
+      source: optimize ? source : null,
+      form,
+      draft: {
+        ...draft,
+        body: latestBody,
+      },
+      versions,
+      activeVersionId,
+      enabledL2,
+    });
+    setCloseConfirmOpen(false);
+    onStashed?.();
+    onClose?.();
   }
 
   function handleCommit(status) {
@@ -1153,9 +1351,11 @@ export default function CaseAiDialog({
       ? "is-wide"
       : phase === "generating"
         ? "is-narrow"
-        : optimize
-          ? "is-opt-form"
-          : "is-form";
+        : phase === "picking"
+          ? "is-batch-list"
+          : optimize
+            ? "is-opt-form"
+            : "is-form";
 
   const dialogNode = (
     <div
@@ -1196,7 +1396,7 @@ export default function CaseAiDialog({
                   ? "优化预览"
                   : "案例预览"
                 : phase === "picking"
-                  ? "选择要生成的案例"
+                  ? "确认拆案例清单"
                   : optimize
                     ? `客户案例一键优化${realAgent ? "（真实Agent）" : ""}`
                     : `AI 生成客户案例${realAgent ? "（真实Agent）" : ""}`}
@@ -1885,6 +2085,20 @@ export default function CaseAiDialog({
                 </div>
               )}
 
+              {/* 官网展示版式（微缩骨架图卡片 + 网站主色跟随） */}
+              <div style={{ marginTop: 14 }}>
+                <CaseLayoutStylePicker
+                  variant="cards"
+                  value={form.layoutStyle || "case_review"}
+                  onChange={(layoutStyle) => patchForm({ layoutStyle })}
+                  themeColor={form.themeColor || "#2563eb"}
+                  onThemeColorChange={(themeColor) => patchForm({ themeColor })}
+                  keepImagesInPlain={form.keepImagesInPlain !== false}
+                  onKeepImagesChange={(keepImagesInPlain) => patchForm({ keepImagesInPlain })}
+                  imageCount={optimize ? existingImages.length : form.images.length}
+                />
+              </div>
+
               {/* 折叠：更多设置（默认收起，保持主界面极其干净） */}
               <div className="ccw-more-wrap">
                 <button
@@ -2005,49 +2219,32 @@ export default function CaseAiDialog({
           </>
         )}
 
-        {/* ================= STAGE 1.5：多案例识别单选（方案1） ================= */}
+        {/* ================= STAGE 1.5：多案例统一拆案例确认清单（单篇精修 / 批量异步生成） ================= */}
         {phase === "picking" && (
           <>
-            <div className="ccw-pick-body">
-              <div className="ccw-pick-intro">
-                <strong>
-                  检测到 {detectedCases.length} 个项目案例，请单选本次要
-                  {pickPurpose === "extract" ? "提取的" : "生成的"} 1 篇
-                </strong>
-              </div>
-              <div className="ccw-pick-list" role="radiogroup" aria-label="选择案例">
-                {detectedCases.map((item, idx) => {
-                  const selected = pickedCaseId === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`ccw-pick-card${selected ? " is-on" : ""}`}
-                      onClick={() => setPickedCaseId(item.id)}
-                    >
-                      <span className="ccw-pick-radio" aria-hidden="true" />
-                      <div className="ccw-pick-content">
-                        <div className="ccw-pick-title-row">
-                          <span className="ccw-pick-title">{item.title}</span>
-                          {idx === 0 && <span className="ccw-pick-tag is-rec">推荐</span>}
-                          {item.hasMetrics && <span className="ccw-pick-tag">含实测数据</span>}
-                        </div>
-                        <p className="ccw-pick-brief">{item.brief}</p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-              {form.images.length > 0 && (
-                <div className="ccw-pick-img-note">
-                  已上传的 {form.images.length} 张实拍图将用于所选案例
-                </div>
-              )}
-            </div>
+            <CaseSplitConfirmView
+              items={splitItems}
+              selectedIds={splitSelectedIds}
+              onChangeItems={setSplitItems}
+              onChangeSelectedIds={setSplitSelectedIds}
+              unassignedImages={splitUnassignedImages}
+              onChangeUnassignedImages={setSplitUnassignedImages}
+              sourceSummary={splitSourceSummary}
+              pickPurpose={pickPurpose}
+              originHint={
+                pickPurpose === "extract"
+                  ? "勾选 1 篇案例提取并填入详细模式"
+                  : "勾 1 篇走单篇精修，勾多个直接进入异步批量生成"
+              }
+            />
             <footer className="ccw-form-foot">
-              <div className="ccw-foot-left" />
+              <div className="ccw-foot-left">
+                <span style={{ fontSize: 12, color: "var(--cc-ink-meta)" }}>
+                  {realAgent
+                    ? "真实 Agent 批量队列限制 2 路并发，支持后台运行与单篇重试"
+                    : "生成后先进入任务箱核对脱敏与事实，再批量存草稿或发布"}
+                </span>
+              </div>
               <div className="ccw-foot-actions">
                 <button
                   type="button"
@@ -2060,14 +2257,16 @@ export default function CaseAiDialog({
                 <button
                   type="button"
                   className="ccw-btn is-primary"
-                  disabled={extracting || !pickedCaseId}
+                  disabled={extracting || splitSelectedIds.length === 0}
                   onClick={confirmPickedCase}
                 >
                   {extracting
                     ? "正在提取字段…"
                     : pickPurpose === "extract"
-                      ? "提取并填入详细模式"
-                      : "生成选中案例"}
+                      ? "提取首条并填入详细模式"
+                      : splitSelectedIds.length >= 2 && onHandOffToBatch
+                        ? `批量生成已选 ${splitSelectedIds.length} 篇案例`
+                        : "生成选中案例（单篇精修）"}
                 </button>
               </div>
             </footer>
@@ -2126,6 +2325,21 @@ export default function CaseAiDialog({
         {/* ================= STAGE 3：聚焦预览与确认落库 ================= */}
         {phase === "ready" && draft && (
           <>
+            {!isViewingV0 && (
+              <div className="ccw-style-bar">
+                <CaseLayoutStylePicker
+                  variant="toolbar"
+                  value={draft.layoutStyle || form.layoutStyle || "case_review"}
+                  onChange={(layoutStyle) => handleSwitchPreviewStyle({ layoutStyle })}
+                  themeColor={draft.themeColor || form.themeColor || "#2563eb"}
+                  onThemeColorChange={(themeColor) => handleSwitchPreviewStyle({ themeColor })}
+                  keepImagesInPlain={draft.keepImagesInPlain !== false}
+                  onKeepImagesChange={(keepImagesInPlain) => handleSwitchPreviewStyle({ keepImagesInPlain })}
+                  imageCount={draft.quality?.retainedImageCount || (optimize ? existingImages.length : form.images.length)}
+                  disabled={refineBusy || styleSwitching}
+                />
+              </div>
+            )}
             <div className="ccw-ready-split">
               {/* 主画布：所见即所得预览 / 对照 */}
               <div className="ccw-paper-scroll">
@@ -2290,6 +2504,14 @@ export default function CaseAiDialog({
                   <span className="ccw-suite-item is-current">客户案例</span>
                 </div>
                 <div className="ccw-foot-actions">
+                  <button
+                    type="button"
+                    className="ccw-btn"
+                    disabled={refineBusy}
+                    onClick={handleStashToTaskBox}
+                  >
+                    暂存任务箱
+                  </button>
                   {optimize ? (
                     <>
                       <button
@@ -2344,8 +2566,9 @@ export default function CaseAiDialog({
             aria-labelledby="ccw-close-title"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 id="ccw-close-title">退出后未保存内容将丢失</h3>
-            <p>当前案例还没有保存。退出后，本次填写和生成的内容都会丢失。</p>
+            <h3 id="ccw-close-title">
+              {phase === "ready" && draft ? "尚未保存，是否暂存任务箱？" : "放弃已填内容？"}
+            </h3>
             <div className="ccw-confirm-actions">
               <button
                 type="button"
@@ -2354,12 +2577,21 @@ export default function CaseAiDialog({
               >
                 继续编辑
               </button>
+              {phase === "ready" && draft && (
+                <button
+                  type="button"
+                  className="ccw-btn is-primary"
+                  onClick={handleStashToTaskBox}
+                >
+                  暂存并关闭
+                </button>
+              )}
               <button
                 type="button"
                 className="ccw-btn is-danger"
                 onClick={confirmAbandonClose}
               >
-                确认退出
+                直接放弃
               </button>
             </div>
           </div>

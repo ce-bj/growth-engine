@@ -82,3 +82,27 @@ export async function runCustomerCaseAgent(payload) {
   }
   return data;
 }
+
+export async function rerenderCustomerCase(payload) {
+  let response;
+  try {
+    response = await fetch(`${caseAgentBase()}/rerender`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    throw new Error("重绘样式失败，未连上客户案例服务");
+  }
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.error || `重绘样式失败（${response.status}）`);
+  }
+  return data;
+}

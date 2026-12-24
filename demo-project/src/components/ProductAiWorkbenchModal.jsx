@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AiSpark } from "./Icons";
+import ProductLayoutStyleBar from "./ProductLayoutStyleBar";
+import { stashSingleProductDraft } from "../batchTaskStore";
 import {
+  PDP_LAYOUT_STYLES,
+  PDP_THEME_COLORS,
   extractExistingImages,
   generateProductDetail,
   refineWholeDraft,
+  rerenderDetailLayout,
   stripPreviewMarkup,
 } from "../pdpGenerator";
 import {
@@ -37,6 +42,7 @@ export default function ProductAiWorkbenchModal({
   onClose,
   onApply,
   onDirectPublish,
+  onStashed,
 }) {
   const productName = product?.title || "未命名产品";
   const categoryName = product?.categoryName || "";
@@ -59,6 +65,9 @@ export default function ProductAiWorkbenchModal({
   const [moreOpen, setMoreOpen] = useState(false);
   const [enableWebSearch, setEnableWebSearch] = useState(false);
   const [strategy, setStrategy] = useState("strict_fact"); // 'strict_fact' | 'general_draft'
+  const [layoutStyle, setLayoutStyle] = useState("structured"); // 'structured' | 'minimal' | 'plain'
+  const [themeColor, setThemeColor] = useState("#2563eb");
+  const [keepImagesInPlain, setKeepImagesInPlain] = useState(true);
 
   // 阶段与生成状态
   const [phase, setPhase] = useState("idle"); // 'idle' | 'generating' | 'ready'
@@ -93,6 +102,7 @@ export default function ProductAiWorkbenchModal({
   const refineInputRef = useRef(null);
   const versionsRef = useRef([]);
   const currentHtmlRef = useRef("");
+  const currentAstRef = useRef(null);
   const timersRef = useRef([]);
   const clockRef = useRef(0);
 
@@ -112,6 +122,9 @@ export default function ProductAiWorkbenchModal({
     clearRunTimers();
     setPayloadError(Boolean(aiReadyContext?.payloadError));
     setStrategy("strict_fact");
+    setLayoutStyle("structured");
+    setThemeColor("#2563eb");
+    setKeepImagesInPlain(true);
     setMaterialOpen(false);
     setMoreOpen(false);
     setPhase("idle");
@@ -120,6 +133,7 @@ export default function ProductAiWorkbenchModal({
     setSuggestedRefines([]);
     setUsedRefines([]);
     currentHtmlRef.current = "";
+    currentAstRef.current = null;
     setHistory([]);
     versionsRef.current = [];
     setVersions([]);
@@ -175,7 +189,7 @@ export default function ProductAiWorkbenchModal({
     setVersionAligned(true);
   }
 
-  function commitGeneratedVersion(html, summary, nextRefines) {
+  function commitGeneratedVersion(html, summary, nextRefines, ast, styleId, keepImgs, color = themeColor) {
     const original = {
       id: "v0",
       label: "V0",
@@ -190,6 +204,10 @@ export default function ProductAiWorkbenchModal({
       label: "V1",
       html,
       summary,
+      ast: ast || null,
+      layoutStyle: styleId || "structured",
+      themeColor: color || "#2563eb",
+      keepImagesInPlain: keepImgs !== false,
       kind: "generate",
       instruction: "初次优化",
       suggestedRefines: nextRefines || [],
@@ -197,7 +215,7 @@ export default function ProductAiWorkbenchModal({
     commitVersionList([original, generated], generated.id);
   }
 
-  function appendAiRevision(html, summary, instruction, nextRefines) {
+  function appendAiRevision(html, summary, instruction, nextRefines, ast, styleId, keepImgs, color = themeColor) {
     const prev = versionsRef.current;
     const aiCount = prev.filter((item) => item.kind !== "original").length;
     const item = {
@@ -205,6 +223,10 @@ export default function ProductAiWorkbenchModal({
       label: aiCount <= 1 ? "V1.1" : `V1.${aiCount}`,
       html,
       summary,
+      ast: ast || null,
+      layoutStyle: styleId || "structured",
+      themeColor: color || "#2563eb",
+      keepImagesInPlain: keepImgs !== false,
       kind: "refine",
       instruction,
       suggestedRefines: nextRefines || [],
@@ -269,6 +291,9 @@ export default function ProductAiWorkbenchModal({
           uploadedText,
           siteProfileFields: profileFields,
           strategy: useStrategy,
+          layoutStyle,
+          themeColor,
+          keepImagesInPlain,
           enableWebSearch: useWebSearch,
           webSearchFallback: webFallback,
           aiReadyContext: payloadError ? null : aiReadyContext,
@@ -276,11 +301,20 @@ export default function ProductAiWorkbenchModal({
 
         setDraftSummary(result.summary);
         setDraftMeta(result);
+        currentAstRef.current = result.ast || null;
         setSuggestedRefines(result.suggestedRefines || []);
         setUsedRefines([]);
         setInitialSnapshot({ html: result.html, summary: result.summary });
         setHistory([]);
-        commitGeneratedVersion(result.html, result.summary, result.suggestedRefines || []);
+        commitGeneratedVersion(
+          result.html,
+          result.summary,
+          result.suggestedRefines || [],
+          result.ast || null,
+          result.layoutStyle || layoutStyle,
+          result.keepImagesInPlain !== false,
+          result.themeColor || themeColor,
+        );
         setManualEdited(false);
         setRefineRounds(0);
         currentHtmlRef.current = result.html;
@@ -351,8 +385,35 @@ export default function ProductAiWorkbenchModal({
     }
     setDraftSummary(version.summary);
     setSuggestedRefines(version.suggestedRefines || []);
+    if (version.ast) currentAstRef.current = version.ast;
+    if (version.layoutStyle) setLayoutStyle(version.layoutStyle);
+    if (version.themeColor) setThemeColor(version.themeColor);
+    if (typeof version.keepImagesInPlain === "boolean") setKeepImagesInPlain(version.keepImagesInPlain);
     syncEditorHtml(version.html);
     setStatusNotice(`已切换至 ${version.label}`);
+  }
+
+  function handleSwitchLayoutStyle(nextStyle, nextKeepImages = keepImagesInPlain, nextColor = themeColor) {
+    if (refineBusy || activeVersionId === "v0") return;
+    const latestHtml = editorRef.current?.innerHTML ?? currentHtmlRef.current;
+    const rerendered = rerenderDetailLayout({
+      ast: currentAstRef.current,
+      currentHtml: latestHtml,
+      styleId: nextStyle,
+      themeColor: nextColor,
+      keepImagesInPlain: nextKeepImages,
+    });
+    setLayoutStyle(nextStyle);
+    setThemeColor(nextColor);
+    setKeepImagesInPlain(nextKeepImages);
+    syncEditorHtml(rerendered);
+    const styleMeta = PDP_LAYOUT_STYLES.find((s) => s.id === nextStyle);
+    const colorMeta = PDP_THEME_COLORS.find((c) => c.value === String(nextColor).toLowerCase());
+    setStatusNotice(
+      nextStyle === "structured" && colorMeta
+        ? `已切换为「${styleMeta?.label || "工业规格书风"} · ${colorMeta.label}」`
+        : `已切换为「${styleMeta?.label || "展示版式"}」`,
+    );
   }
 
   function fillRefineInput(instruction) {
@@ -414,20 +475,43 @@ export default function ProductAiWorkbenchModal({
     window.setTimeout(() => {
       setHistory((prev) => [
         ...prev.slice(-8),
-        { html: prevHtml, summary: prevSummary, suggestedRefines, label: `微调 #${nextRound} 前` },
+        {
+          html: prevHtml,
+          summary: prevSummary,
+          ast: currentAstRef.current,
+          layoutStyle,
+          themeColor,
+          keepImagesInPlain,
+          suggestedRefines,
+          label: `微调 #${nextRound} 前`,
+        },
       ]);
       const refined = refineWholeDraft({
         currentHtml: prevHtml,
         currentSummary: prevSummary,
+        currentAst: currentAstRef.current,
+        layoutStyle,
+        themeColor,
+        keepImagesInPlain,
         instruction: cmd,
         productName,
         usedInstructions: usedRefines,
       });
       setDraftSummary(refined.summary);
+      currentAstRef.current = refined.ast || currentAstRef.current;
       setSuggestedRefines(refined.suggestedRefines || []);
       setUsedRefines((prev) => [...prev, ...chipParts]);
       syncEditorHtml(refined.html);
-      const saved = appendAiRevision(refined.html, refined.summary, cmd, refined.suggestedRefines || []);
+      const saved = appendAiRevision(
+        refined.html,
+        refined.summary,
+        cmd,
+        refined.suggestedRefines || [],
+        refined.ast || currentAstRef.current,
+        layoutStyle,
+        keepImagesInPlain,
+        themeColor,
+      );
       setRefineRounds(nextRound);
       setRefineInput("");
       setRefineBusy(false);
@@ -440,6 +524,10 @@ export default function ProductAiWorkbenchModal({
     const last = history[history.length - 1];
     setHistory((prev) => prev.slice(0, -1));
     setDraftSummary(last.summary);
+    if (last.ast) currentAstRef.current = last.ast;
+    if (last.layoutStyle) setLayoutStyle(last.layoutStyle);
+    if (last.themeColor) setThemeColor(last.themeColor);
+    if (typeof last.keepImagesInPlain === "boolean") setKeepImagesInPlain(last.keepImagesInPlain);
     if (last.suggestedRefines) setSuggestedRefines(last.suggestedRefines);
     syncEditorHtml(last.html);
     const matched = versionsRef.current.find((item) => item.html === last.html && item.summary === last.summary);
@@ -450,6 +538,33 @@ export default function ProductAiWorkbenchModal({
       setVersionAligned(false);
     }
     setStatusNotice(`已恢复到「${last.label}」`);
+  }
+
+  function handleStashToDraftBox() {
+    const latestHtml = editorRef.current?.innerHTML ?? currentHtmlRef.current;
+    const cleaned = stripPreviewMarkup(latestHtml, draftSummary);
+    stashSingleProductDraft({
+      mode: "optimize",
+      product,
+      draftTitle: productName,
+      draftSummary: cleaned.summary,
+      draftHtml: cleaned.html,
+      draftAst: currentAstRef.current,
+      layoutStyle,
+      themeColor,
+      keepImagesInPlain,
+      suggestedRefines,
+      categoryName,
+      industryName: draftMeta?.industryName || product?.industry || "",
+      strategy,
+      qualifiedCount: draftMeta?.keptQualifiedModules?.length || 0,
+      attachmentCount: draftMeta?.attachmentCount || 0,
+      versions: versionsRef.current,
+      activeVersionId,
+    });
+    setCloseConfirmOpen(false);
+    onStashed?.();
+    onClose?.();
   }
 
   function handleRequestCommit(action) {
@@ -757,6 +872,17 @@ export default function ProductAiWorkbenchModal({
                   </div>
                 </div>
 
+                <ProductLayoutStyleBar
+                  variant="field"
+                  value={layoutStyle}
+                  onChange={setLayoutStyle}
+                  themeColor={themeColor}
+                  onThemeColorChange={setThemeColor}
+                  keepImagesInPlain={keepImagesInPlain}
+                  onKeepImagesChange={setKeepImagesInPlain}
+                  imageCount={existingImages.length || structuredInfo.mainImages.length}
+                />
+
                 <div className="pdp-more">
                   <button
                     type="button"
@@ -856,6 +982,17 @@ export default function ProductAiWorkbenchModal({
                         </span>
                       )}
                     </div>
+                    <ProductLayoutStyleBar
+                      variant="toolbar"
+                      value={layoutStyle}
+                      onChange={(nextStyle) => handleSwitchLayoutStyle(nextStyle, keepImagesInPlain, themeColor)}
+                      themeColor={themeColor}
+                      onThemeColorChange={(nextColor) => handleSwitchLayoutStyle(layoutStyle, keepImagesInPlain, nextColor)}
+                      keepImagesInPlain={keepImagesInPlain}
+                      onKeepImagesChange={(checked) => handleSwitchLayoutStyle(layoutStyle, checked, themeColor)}
+                      imageCount={draftMeta?.ast?.images?.length || existingImages.length || structuredInfo.mainImages.length}
+                      disabled={refineBusy || isViewingV0}
+                    />
                   </div>
 
                   {draftMeta?.webSearchFallback && (
@@ -1080,9 +1217,17 @@ export default function ProductAiWorkbenchModal({
                   type="button"
                   className="pdp-btn"
                   disabled={refineBusy || isViewingV0}
+                  onClick={handleStashToDraftBox}
+                >
+                  暂存草稿箱
+                </button>
+                <button
+                  type="button"
+                  className="pdp-btn"
+                  disabled={refineBusy || isViewingV0}
                   onClick={() => handleRequestCommit("editor")}
                 >
-                  填入编辑页完善
+                  填入编辑页
                 </button>
                 <button
                   type="button"
@@ -1142,14 +1287,16 @@ export default function ProductAiWorkbenchModal({
       {closeConfirmOpen && (
         <div className="pdp-submask" onClick={() => setCloseConfirmOpen(false)}>
           <div className="pdp-subdialog" onClick={(e) => e.stopPropagation()}>
-            <h3>当前优化内容尚未保存</h3>
-            <p>关闭弹窗后本次生成及修改的内容将丢失，确认关闭吗？</p>
+            <h3>尚未保存，是否暂存草稿箱？</h3>
             <div className="pdp-subdialog-actions">
               <button type="button" className="pdp-btn" onClick={() => setCloseConfirmOpen(false)}>
                 继续编辑
               </button>
+              <button type="button" className="pdp-btn is-primary" onClick={handleStashToDraftBox}>
+                暂存并关闭
+              </button>
               <button type="button" className="pdp-btn is-danger-outline" onClick={confirmAbandonClose}>
-                确认放弃
+                直接放弃
               </button>
             </div>
           </div>

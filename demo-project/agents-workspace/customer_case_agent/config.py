@@ -31,9 +31,10 @@ def bypass_proxy(base_url: str) -> None:
     host = urlparse(base_url).hostname
     if not host:
         return
-    current = [part.strip() for part in os.environ.get("NO_PROXY", "").split(",") if part.strip()]
-    if host not in current:
-        os.environ["NO_PROXY"] = ",".join([host, *current])
+    for key in ("NO_PROXY", "no_proxy"):
+        current = [part.strip() for part in os.environ.get(key, "").split(",") if part.strip()]
+        if host not in current:
+            os.environ[key] = ",".join([host, *current])
 
 
 def api_key() -> str:
@@ -62,7 +63,9 @@ def resolve_model() -> tuple[str, str]:
     fallback = os.environ.get("CASE_AGENT_FALLBACK_MODEL", FALLBACK_MODEL).strip() or FALLBACK_MODEL
     from openai import OpenAI
 
-    client = OpenAI(api_key=api_key(), base_url=base_url(), timeout=40)
+    url = base_url()
+    bypass_proxy(url)
+    client = OpenAI(api_key=api_key(), base_url=url, timeout=40)
     last_error = ""
     for name in [preferred, fallback]:
         try:
@@ -84,3 +87,10 @@ def resolve_model() -> tuple[str, str]:
             last_error = str(exc)
             continue
     raise RuntimeError(f"Qwen3.7 模型不可用：{last_error[:240]}")
+
+
+def ensure_model_resolved() -> tuple[str, str]:
+    """确保已完成一次模型探测；启动阶段失败时可在请求前重试。"""
+    if _active_model:
+        return _active_model, _model_note
+    return resolve_model()

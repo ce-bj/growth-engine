@@ -22,6 +22,10 @@ class TurnContext:
     archive_text: str = ""
     product_text: str = ""
     allow_web_search: bool = False
+    layout_style: str = "case_review"
+    theme_color: str = "#2563eb"
+    keep_images_in_plain: bool = True
+    industry_label: str = ""
     last_ast: dict[str, Any] | None = None
     errors: list[dict[str, str]] = field(default_factory=list)
     result: dict[str, Any] | None = None

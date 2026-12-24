@@ -9,6 +9,226 @@
 
 export const CASE_CATEGORIES = ["智慧交运", "智慧路网", "智慧通网", "Omni-T全域交通"];
 
+/** 客户案例 3 套官网展示版式（说人话命名，前后端统一 ID） */
+export const CASE_LAYOUT_STYLES = [
+  {
+    id: "case_review",
+    label: "项目复盘风",
+    badge: "推荐",
+    desc: "顶部速览卡 + 主色标题 + 客户原话引用框与问答卡，适合开箱即用的标杆案例页",
+  },
+  {
+    id: "native_html",
+    label: "官网原生排版",
+    badge: "吃网站样式",
+    desc: "纯净语义标题、段落、基础表格与实拍图，零底色装饰，100% 融入官网原有风格",
+  },
+  {
+    id: "plain_text",
+    label: "极简纯文本",
+    badge: "零表格卡片",
+    desc: "清爽纯文字分段与符号要点，无表格卡片装饰，便于极简站或跨平台直接复制",
+  },
+];
+
+/** B2B 企业官网 5 套高频主题色（仅精装版式「项目复盘风」生效） */
+export const CASE_THEME_COLORS = [
+  { value: "#2563eb", label: "商务蓝", tint: "#eff6ff", border: "#bfdbfe", ink: "#1d4ed8" },
+  { value: "#334155", label: "工业深灰", tint: "#f8fafc", border: "#cbd5e1", ink: "#0f172a" },
+  { value: "#dc2626", label: "工程红", tint: "#fef2f2", border: "#fecaca", ink: "#b91c1c" },
+  { value: "#059669", label: "生态绿", tint: "#ecfdf5", border: "#a7f3d0", ink: "#047857" },
+  { value: "#b45309", label: "琥珀金", tint: "#fffbeb", border: "#fde68a", ink: "#92400e" },
+];
+
+function resolveCasePalette(themeColor) {
+  const key = String(themeColor || "#2563eb").trim().toLowerCase();
+  return CASE_THEME_COLORS.find((item) => item.value === key) || CASE_THEME_COLORS[0];
+}
+
+function normalizeCaseLayoutStyle(styleId) {
+  const val = String(styleId || "case_review").trim().toLowerCase();
+  if (val === "native_html" || val === "plain_text" || val === "case_review") return val;
+  return "case_review";
+}
+
+function replaceThemeInReviewHtml(html, themeColor) {
+  const pal = resolveCasePalette(themeColor);
+  let out = String(html || "");
+  if (!out) return "";
+  // 把生成模板里的默认蓝色系令牌精准映射到选定网站主色
+  out = out
+    .replace(/#3989ff/gi, pal.accent)
+    .replace(/#2563eb/gi, pal.accent)
+    .replace(/#1d4ed8/gi, pal.ink)
+    .replace(/#eff6ff/gi, pal.tint)
+    .replace(/#dbeafe/gi, pal.border)
+    .replace(/#bfdbfe/gi, pal.border);
+  return out;
+}
+
+/**
+ * 基于标准结构化 HTML（canonicalBody）做 0 毫秒确定性版式重绘：
+ * - case_review：项目复盘风 + 5 色网站主色跟随
+ * - native_html：官网原生排版（剥离所有颜色/底色/阴影内联样式，只留纯净语义标签）
+ * - plain_text：极简纯文本（剥离表格与卡片框，保留清晰分段与可选实拍图）
+ */
+export function rerenderCaseHtml({
+  canonicalBody = "",
+  currentBody = "",
+  layoutStyle = "case_review",
+  themeColor = "#2563eb",
+  keepImagesInPlain = true,
+} = {}) {
+  const sourceHtml = String(canonicalBody || currentBody || "").trim();
+  if (!sourceHtml) return "";
+  const mode = normalizeCaseLayoutStyle(layoutStyle);
+
+  if (mode === "case_review") {
+    return replaceThemeInReviewHtml(sourceHtml, themeColor);
+  }
+
+  // 非浏览器环境兜底
+  if (typeof DOMParser === "undefined") {
+    if (mode === "native_html") {
+      return sourceHtml.replace(/\sstyle="[^"]*"/gi, "");
+    }
+    const stripped = sourceHtml
+      .replace(/<h[23][^>]*>([\s\S]*?)<\/h[23]>/gi, "<p><strong>【$1】</strong></p>")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return `<p>${esc(stripped)}</p>`;
+  }
+
+  const doc = new DOMParser().parseFromString(`<div id="case-root">${sourceHtml}</div>`, "text/html");
+  const root = doc.getElementById("case-root");
+  if (!root) return sourceHtml;
+
+  if (mode === "native_html") {
+    // 清除全部内联装饰样式，仅保留图片响应式保底与基础语义标签
+    root.querySelectorAll("*").forEach((el) => {
+      const tag = el.tagName.toLowerCase();
+      if (tag === "img") {
+        el.setAttribute("style", "max-width:100%;height:auto;");
+      } else {
+        el.removeAttribute("style");
+        el.removeAttribute("class");
+      }
+    });
+    // 去掉多余空包装 div
+    return root.innerHTML;
+  }
+
+  // plain_text：递归提取清晰分段、条目与可选实拍图
+  const out = [];
+  const pushHeading = (text) => {
+    const clean = String(text || "").replace(/\s+/g, " ").trim();
+    if (clean) out.push(`<p style="margin:16px 0 6px;"><strong>【${esc(clean)}】</strong></p>`);
+  };
+  const pushLine = (text) => {
+    const clean = String(text || "").replace(/\s+/g, " ").trim();
+    if (clean) out.push(`<p style="margin:0 0 8px;line-height:1.8;">${esc(clean)}</p>`);
+  };
+  const pushImg = (imgEl, capText = "") => {
+    if (!keepImagesInPlain) return;
+    const src = imgEl?.getAttribute("src") || "";
+    if (!src) return;
+    const alt = imgEl.getAttribute("alt") || capText || "项目实拍";
+    out.push(`<p style="margin:10px 0 4px;"><img src="${esc(src)}" alt="${esc(alt)}" style="max-width:100%;height:auto;display:block;" /></p>`);
+    const cap = String(capText || "").trim();
+    if (cap) out.push(`<p style="margin:0 0 10px;font-size:12.5px;color:#64748b;">${esc(cap)}</p>`);
+  };
+
+  function walk(node) {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      const t = node.textContent.replace(/\s+/g, " ").trim();
+      if (t) pushLine(t);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === "h1" || tag === "h2" || tag === "h3" || tag === "h4") {
+      pushHeading(node.textContent);
+      return;
+    }
+    if (tag === "figure") {
+      const img = node.querySelector("img");
+      const cap = node.querySelector("figcaption")?.textContent || "";
+      if (img) pushImg(img, cap);
+      return;
+    }
+    if (tag === "img") {
+      pushImg(node, node.getAttribute("alt") || "");
+      return;
+    }
+    if (tag === "table") {
+      const headers = [...node.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+      const rows = [...node.querySelectorAll("tbody tr")];
+      const targetRows = rows.length ? rows : [...node.querySelectorAll("tr")];
+      targetRows.forEach((tr) => {
+        const ths = [...tr.querySelectorAll("th")].map((x) => x.textContent.trim());
+        const tds = [...tr.querySelectorAll("td")].map((x) => x.textContent.trim());
+        if (ths.length === 1 && tds.length === 1) {
+          pushLine(`• ${ths[0]}：${tds[0]}`);
+        } else if (tds.length >= 2 && headers.length === tds.length) {
+          pushLine(`• ${tds.map((val, i) => `${headers[i]}：${val}`).join("；")}`);
+        } else {
+          const all = [...ths, ...tds].filter(Boolean);
+          if (all.length) pushLine(`• ${all.join("：")}`);
+        }
+      });
+      return;
+    }
+    if (tag === "ul" || tag === "ol") {
+      [...node.children].forEach((li) => {
+        const t = li.textContent.replace(/\s+/g, " ").trim();
+        if (t) pushLine(`• ${t}`);
+      });
+      return;
+    }
+    if (tag === "blockquote") {
+      const t = node.textContent.replace(/\s+/g, " ").trim();
+      if (t) pushLine(`客户评价：${t}`);
+      return;
+    }
+    if (tag === "p") {
+      const img = node.querySelector("img");
+      if (img) {
+        pushImg(img, node.textContent.trim());
+        return;
+      }
+      const htmlWithBreaks = node.innerHTML.split(/<br\s*\/?>/i);
+      if (htmlWithBreaks.length > 1) {
+        htmlWithBreaks.forEach((seg) => {
+          const tmp = doc.createElement("div");
+          tmp.innerHTML = seg;
+          const t = tmp.textContent.replace(/\s+/g, " ").trim();
+          if (t) pushLine(t);
+        });
+      } else {
+        pushLine(node.textContent);
+      }
+      return;
+    }
+    // div / section 容器：如果有直接子块则递归，否则当纯文本输出
+    const hasBlockChild = [...node.children].some((ch) =>
+      ["div", "section", "p", "h1", "h2", "h3", "h4", "table", "ul", "ol", "figure", "blockquote", "img"].includes(
+        ch.tagName.toLowerCase(),
+      ),
+    );
+    if (hasBlockChild) {
+      [...node.childNodes].forEach(walk);
+    } else {
+      const t = node.textContent.replace(/\s+/g, " ").trim();
+      if (t) pushLine(t);
+    }
+  }
+
+  [...root.childNodes].forEach(walk);
+  return `<div style="line-height:1.8;">${out.join("")}</div>`;
+}
+
 /** 站点已开通语言。数量随站点增长，表单用可搜索单选，不用分段按钮。 */
 export const CASE_OUTPUT_LANGUAGES = [
   { value: "zh", label: "简体中文" },
@@ -216,7 +436,7 @@ export const CASE_DEMO_PRESETS = [
   {
     id: "preset-multi",
     tag: "多案例汇总示例",
-    label: "填入包含 3 个项目的汇总资料（体验自动拆条单选）",
+    label: "填入包含 3 个项目的汇总资料（体验自动拆条与批量生成）",
     form: {
       rawMaterial: [
         "案例一：晋中地区煤炭外运主干道非现场治超项目",
@@ -1246,6 +1466,19 @@ export function generateCaseDraft(input, options = {}) {
 
   // 工程级还原全部原图
   body = restoreOriginalImages(body, originalImages);
+  const canonicalBody = body;
+  const layoutStyle = normalizeCaseLayoutStyle(input.layoutStyle || options.layoutStyle || "case_review");
+  const themeColor = resolveCasePalette(input.themeColor || options.themeColor || "#2563eb").value;
+  const keepImagesInPlain =
+    typeof input.keepImagesInPlain === "boolean"
+      ? input.keepImagesInPlain
+      : options.keepImagesInPlain !== false;
+  const styledBody = rerenderCaseHtml({
+    canonicalBody,
+    layoutStyle,
+    themeColor,
+    keepImagesInPlain,
+  });
 
   const seo = buildSeoPack({ title, summary, industry, products, brand, en });
 
@@ -1317,7 +1550,11 @@ export function generateCaseDraft(input, options = {}) {
     tier,
     title,
     summary,
-    body,
+    body: styledBody,
+    canonicalBody,
+    layoutStyle,
+    themeColor,
+    keepImagesInPlain,
     categories: input.categories?.length ? [...input.categories] : [],
     cover: images[0]?.url || originalImages[0]?.url || "",
     seoTitle: seo.seoTitle,
@@ -1400,6 +1637,9 @@ export function optimizeCaseDraft(source, options = {}) {
       industryRule: options.industryRule || "transport",
       isProjectCompleted: true,
       enableWebSearch: Boolean(options.enableWebSearch),
+      layoutStyle: options.layoutStyle || "case_review",
+      themeColor: options.themeColor || "#2563eb",
+      keepImagesInPlain: options.keepImagesInPlain !== false,
       images: [],
     },
     {
@@ -1407,6 +1647,9 @@ export function optimizeCaseDraft(source, options = {}) {
       originalImages,
       enabledL2Keys: options.enabledL2Keys,
       traceId: options.traceId,
+      layoutStyle: options.layoutStyle || "case_review",
+      themeColor: options.themeColor || "#2563eb",
+      keepImagesInPlain: options.keepImagesInPlain !== false,
     },
   );
 
@@ -1420,7 +1663,14 @@ export function optimizeCaseDraft(source, options = {}) {
     const keptHtml =
       cleanedParagraphs.map((line) => para(line)).join("") || para(source?.name || "");
     const figures = buildFiguresBlock(originalImages, source?.name || "项目", options.language === "en");
-    draft.body = restoreOriginalImages(`${keptHtml}${figures}`, originalImages);
+    const restored = restoreOriginalImages(`${keptHtml}${figures}`, originalImages);
+    draft.canonicalBody = restored;
+    draft.body = rerenderCaseHtml({
+      canonicalBody: restored,
+      layoutStyle: draft.layoutStyle,
+      themeColor: draft.themeColor,
+      keepImagesInPlain: draft.keepImagesInPlain,
+    });
   }
 
   if (options.focus && options.focus.seo === false) {
@@ -1616,10 +1866,26 @@ export function refineCaseDraft(currentDraft, instruction, context = {}) {
     lastInstruction: text,
   });
 
+  const nextStyle = normalizeCaseLayoutStyle(context.layoutStyle || currentDraft.layoutStyle || "case_review");
+  const nextColor = resolveCasePalette(context.themeColor || currentDraft.themeColor || "#2563eb").value;
+  const nextKeepImgs =
+    typeof context.keepImagesInPlain === "boolean"
+      ? context.keepImagesInPlain
+      : currentDraft.keepImagesInPlain !== false;
+
   return {
     ...currentDraft,
     summary: nextSummary,
-    body: nextBody,
+    canonicalBody: nextBody,
+    body: rerenderCaseHtml({
+      canonicalBody: nextBody,
+      layoutStyle: nextStyle,
+      themeColor: nextColor,
+      keepImagesInPlain: nextKeepImgs,
+    }),
+    layoutStyle: nextStyle,
+    themeColor: nextColor,
+    keepImagesInPlain: nextKeepImgs,
     suggestedRefines: nextSuggestedRefines,
     refineNote: note,
   };

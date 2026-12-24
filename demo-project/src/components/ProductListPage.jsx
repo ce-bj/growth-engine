@@ -3,11 +3,12 @@ import ProductCreateDialog from "./ProductCreateDialog";
 import ProductBatchWorkbenchModal from "./ProductBatchWorkbenchModal";
 import { AiSpark } from "./Icons";
 import {
-  classifyProductHealth,
+  getBatchBoxSummary,
   getBatchState,
   subscribeBatchState,
 } from "../batchTaskStore";
 import {
+  detailRichTextLength,
   getProducts,
   subscribeProducts,
   toEditorProduct,
@@ -16,7 +17,7 @@ import {
 
 const CATEGORIES = ["紧固件", "产品中心", "工程案例", "电子图册"];
 
-function ProductMarks({ row }) {
+function ProductMarks({ row, isV2 = false }) {
   if (row.optimizing) {
     return (
       <span className="pl-run-badge">
@@ -25,12 +26,19 @@ function ProductMarks({ row }) {
       </span>
     );
   }
-  if (row.contentThin) return <span className="pl-thin-badge">内容过少</span>;
+  if (!isV2 && row.contentThin) return <span className="pl-thin-badge">内容过少</span>;
   if (row.aiTag) return <span className="pl-ai-badge">{row.aiTag}</span>;
   return null;
 }
 
-function Thumb({ kind }) {
+function Thumb({ kind, imageUrl = "", alt = "" }) {
+  if (imageUrl) {
+    return (
+      <span className="pl-thumb pl-thumb-real" aria-hidden={!alt}>
+        <img src={imageUrl} alt={alt} />
+      </span>
+    );
+  }
   if (kind === "bolt" || kind === "nut") {
     return (
       <span
@@ -121,13 +129,14 @@ function Caret() {
 
 export default function ProductListPage({ onEditProduct }) {
   const [phaseTab, setPhaseTab] = useState("v2"); // 'v1'（一期现版） | 'v2'（二期批量迭代）
-  const [healthFilter, setHealthFilter] = useState("all"); // 'all' | 'pending' | 'empty' | 'rich' | 'optimized'
+  const [detailFilter, setDetailFilter] = useState("all"); // 'all' | 'empty' | 'has_detail'（收进右上角筛选漏斗，不在列表贴标签）
   const [batchState, setBatchState] = useState(() => getBatchState());
   const [batchModal, setBatchModal] = useState({
     open: false,
     mode: "optimize",
     rows: [],
     focusItemId: "",
+    handoffBundle: null,
   });
 
   const [rows, setRows] = useState(() => getProducts());
@@ -159,42 +168,8 @@ export default function ProductListPage({ onEditProduct }) {
 
   const isV2 = phaseTab === "v2";
 
-  const activeBinRows = useMemo(() => rows.filter((row) => row.bin === bin), [rows, bin]);
-
-  const healthCounts = useMemo(() => {
-    let pending = 0;
-    let empty = 0;
-    let rich = 0;
-    let optimized = 0;
-    activeBinRows.forEach((row) => {
-      const h = classifyProductHealth(row);
-      if (h.needsOptimize) pending += 1;
-      if (h.key === "empty") empty += 1;
-      if (h.richData && h.needsOptimize) rich += 1;
-      if (h.key === "optimized") optimized += 1;
-    });
-    return { all: activeBinRows.length, pending, empty, rich, optimized };
-  }, [activeBinRows]);
-
-  const pendingTaskMap = useMemo(() => {
-    const map = new Map();
-    const items = batchState.activeBatch?.items || [];
-    items.forEach((it) => {
-      if (it.bizId && it.status === "ready") {
-        map.set(it.bizId, it);
-      }
-    });
-    return map;
-  }, [batchState]);
-
-  const batchSummary = useMemo(() => {
-    const active = batchState.activeBatch;
-    if (!active) return { hasBatch: false, running: false, readyCount: 0, doneCount: 0, total: 0 };
-    const total = active.items.length;
-    const readyCount = active.items.filter((it) => it.status === "ready").length;
-    const doneCount = active.items.filter((it) => it.status === "ready" || it.status === "published").length;
-    return { hasBatch: total > 0, running: Boolean(active.running), readyCount, doneCount, total };
-  }, [batchState]);
+  const batchSummary = useMemo(() => getBatchBoxSummary(batchState), [batchState]);
+  const pendingTaskMap = batchSummary.pendingOptimizeMap;
 
   const filtered = useMemo(() => {
     const text = keyword.trim();
@@ -204,12 +179,10 @@ export default function ProductListPage({ onEditProduct }) {
       if (visibility === "on" && !row.visible) return false;
       if (visibility === "off" && row.visible) return false;
       if (text && !row.name.includes(text) && !row.code.includes(text)) return false;
-      if (isV2 && healthFilter !== "all") {
-        const h = classifyProductHealth(row);
-        if (healthFilter === "pending" && !h.needsOptimize) return false;
-        if (healthFilter === "empty" && h.key !== "empty") return false;
-        if (healthFilter === "rich" && !(h.richData && h.needsOptimize)) return false;
-        if (healthFilter === "optimized" && h.key !== "optimized") return false;
+      if (isV2 && detailFilter !== "all") {
+        const len = detailRichTextLength(row.contentHtml || "");
+        if (detailFilter === "empty" && len > 0) return false;
+        if (detailFilter === "has_detail" && len === 0) return false;
       }
       return true;
     });
@@ -219,7 +192,7 @@ export default function ProductListPage({ onEditProduct }) {
         ? a.publishedAt.localeCompare(b.publishedAt)
         : b.publishedAt.localeCompare(a.publishedAt)
     ));
-  }, [rows, category, keyword, visibility, bin, sortDir, isV2, healthFilter]);
+  }, [rows, category, keyword, visibility, bin, sortDir, isV2, detailFilter]);
 
   const allChecked = filtered.length > 0 && filtered.every((row) => selected.includes(row.id));
 
@@ -247,28 +220,29 @@ export default function ProductListPage({ onEditProduct }) {
 
   function openBatchOptimize() {
     setMenu(null);
-    const chosen = selected.length
-      ? filtered.filter((row) => selected.includes(row.id))
-      : filtered.filter((row) => classifyProductHealth(row).needsOptimize);
-    const fallback = chosen.length ? chosen : filtered;
-    if (!fallback.length) {
-      setToast("当前列表暂无可优化的产品");
+    if (!selected.length) {
+      setToast("请先在列表中勾选需要优化的产品");
       return;
     }
-    setBatchModal({ open: true, mode: "optimize", rows: fallback, focusItemId: "" });
+    const chosen = rows.filter((row) => row.bin === bin && selected.includes(row.id));
+    if (!chosen.length) {
+      setToast("请先在列表中勾选需要优化的产品");
+      return;
+    }
+    setBatchModal({ open: true, mode: "optimize", rows: chosen, focusItemId: "", handoffBundle: null });
   }
 
   function openBatchCreate() {
     setMenu(null);
-    setBatchModal({ open: true, mode: "create", rows: [], focusItemId: "" });
+    setBatchModal({ open: true, mode: "create", rows: [], focusItemId: "", handoffBundle: null });
+  }
+
+  function openBatchFromSingleHandoff(bundle) {
+    setBatchModal({ open: true, mode: "create", rows: [], focusItemId: "", handoffBundle: bundle });
   }
 
   function openBatchTaskBox(focusItemId = "") {
-    if (!batchSummary.hasBatch) {
-      setToast("暂无批量任务，可点击「AI批量优化」或「AI批量新建」发起");
-      return;
-    }
-    setBatchModal({ open: true, mode: "review", rows: [], focusItemId });
+    setBatchModal({ open: true, mode: "review", rows: [], focusItemId, handoffBundle: null });
   }
 
   function moveSelected(nextBin) {
@@ -329,7 +303,7 @@ export default function ProductListPage({ onEditProduct }) {
               className={`pl-phase-tab${phaseTab === "v1" ? " is-on" : ""}`}
               onClick={() => {
                 setPhaseTab("v1");
-                setHealthFilter("all");
+                setDetailFilter("all");
               }}
             >
               一期
@@ -373,7 +347,7 @@ export default function ProductListPage({ onEditProduct }) {
           <div className="sms-split" onMouseDown={(event) => event.stopPropagation()}>
             <button
               type="button"
-              className="sms-filter"
+              className={`sms-filter${visibility !== "all" || (isV2 && detailFilter !== "all") ? " is-on" : ""}`}
               aria-label="筛选"
               onClick={() => setMenu(menu === "filter" ? null : "filter")}
             >
@@ -382,7 +356,8 @@ export default function ProductListPage({ onEditProduct }) {
               </svg>
             </button>
             {menu === "filter" && (
-              <div className="pl-menu" style={{ left: 0, right: "auto" }}>
+              <div className="pl-menu pl-filter-menu" style={{ left: 0, right: "auto" }}>
+                <div className="pl-filter-group-title">显示状态</div>
                 {[
                   ["all", "全部状态"],
                   ["on", "显示中"],
@@ -391,14 +366,37 @@ export default function ProductListPage({ onEditProduct }) {
                   <button
                     key={value}
                     type="button"
+                    className={visibility === value ? "is-on" : ""}
                     onClick={() => {
                       setVisibility(value);
-                      setMenu(null);
+                      if (!isV2) setMenu(null);
                     }}
                   >
                     {label}
                   </button>
                 ))}
+                {isV2 && (
+                  <>
+                    <div className="pl-filter-group-title">详情状态</div>
+                    {[
+                      ["all", "全部详情"],
+                      ["empty", "暂无详情"],
+                      ["has_detail", "已有详情"],
+                    ].map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        className={detailFilter === value ? "is-on" : ""}
+                        onClick={() => {
+                          setDetailFilter(value);
+                          setMenu(null);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -441,7 +439,12 @@ export default function ProductListPage({ onEditProduct }) {
               <AiSpark />
               AI批量新建
             </button>
-            <button type="button" className="pl-ai-entry" onClick={openBatchOptimize}>
+            <button
+              type="button"
+              className={`pl-ai-entry${selected.length === 0 ? " is-idle" : ""}`}
+              title={selected.length === 0 ? "请先在下方列表勾选要优化的产品" : `优化已勾选的 ${selected.length} 个产品`}
+              onClick={openBatchOptimize}
+            >
               <AiSpark />
               {selected.length > 0 ? `AI批量优化 (${selected.length})` : "AI批量优化"}
             </button>
@@ -462,46 +465,31 @@ export default function ProductListPage({ onEditProduct }) {
             </div>
           )}
         </div>
-      </div>
-
-      {isV2 && bin === "list" && (
-        <div className="pl-v2-strip">
-          <div className="pl-health-pills" role="group" aria-label="被动识别状态筛选">
-            {[
-              ["all", `全部 (${healthCounts.all})`],
-              ["pending", `待优化 (${healthCounts.pending})`],
-              ["empty", `空详情 (${healthCounts.empty})`],
-              ["rich", `资料较足 (${healthCounts.rich})`],
-              ["optimized", `已优化 (${healthCounts.optimized})`],
-            ].map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`pl-health-pill${healthFilter === key ? " is-on" : ""}`}
-                onClick={() => setHealthFilter(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        {(isV2 || batchSummary.hasItems) && bin === "list" && (
           <button
             type="button"
-            className={`pl-taskbox-btn${batchSummary.hasBatch ? "" : " is-empty"}`}
+            className={`pl-taskbox-btn${batchSummary.pendingCount > 0 || batchSummary.running ? "" : " is-empty"}`}
+            style={{ marginLeft: "auto" }}
             onClick={() => openBatchTaskBox("")}
           >
             {batchSummary.running ? (
               <>
                 <i className="pl-spin" aria-hidden />
-                批量生成中 ({batchSummary.doneCount}/{batchSummary.total})
+                生成中 ({batchSummary.runningCount})
               </>
-            ) : batchSummary.readyCount > 0 ? (
-              `AI 批量任务箱 (${batchSummary.readyCount} 待审)`
-            ) : batchSummary.hasBatch ? (
-              `AI 批量任务箱 (${batchSummary.total})`
+            ) : batchSummary.pendingCount > 0 ? (
+              `AI 草稿箱 (${batchSummary.pendingCount})`
             ) : (
-              "AI 批量任务箱"
+              "AI 草稿箱"
             )}
           </button>
+        )}
+      </div>
+
+      {isV2 && detailFilter !== "all" && (
+        <div className="pl-active-filter-bar">
+          <span>当前筛选：详情状态 · {detailFilter === "empty" ? "暂无详情" : "已有详情"}（{filtered.length} 个产品）</span>
+          <button type="button" className="pl-link" onClick={() => setDetailFilter("all")}>清除筛选</button>
         </div>
       )}
 
@@ -521,9 +509,9 @@ export default function ProductListPage({ onEditProduct }) {
           {filtered.length === 0 && <div className="pl-empty">{binLabel}</div>}
           {filtered.map((row) => (
             <article key={row.id} className="pl-card">
-              <Thumb kind={row.thumb} />
+              <Thumb kind={row.thumb} imageUrl={row.mainImages?.[0]?.url} alt={row.name} />
               <div className="pl-card-name" title={row.name}>{row.name}</div>
-              <ProductMarks row={row} />
+              <ProductMarks row={row} isV2={isV2} />
               <div className="pl-card-meta">{row.category || "未分类"} · {row.views}</div>
               <button type="button" className="pl-link" onClick={() => openEditor(row)}>编辑</button>
             </article>
@@ -534,13 +522,13 @@ export default function ProductListPage({ onEditProduct }) {
           <table className="sms-table pl-table">
             <thead>
               <tr>
-                <th style={{ width: 46 }}>
+                <th style={{ width: 36 }}>
                   <input type="checkbox" aria-label="全选" checked={allChecked} onChange={toggleAll} />
                 </th>
-                <th style={{ width: 72 }}>缩略图</th>
+                <th style={{ width: 56 }}>缩略图</th>
                 <th>产品名称</th>
-                <th style={{ width: 180 }}>分类</th>
-                <th style={{ width: 140 }}>
+                <th style={{ width: 126 }}>分类</th>
+                <th style={{ width: 104 }}>
                   <button type="button" className="pl-sort" onClick={toggleSort}>
                     发布时间
                     <svg width="10" height="14" viewBox="0 0 10 14" aria-hidden>
@@ -549,9 +537,9 @@ export default function ProductListPage({ onEditProduct }) {
                     </svg>
                   </button>
                 </th>
-                <th style={{ width: 90 }}>浏览量</th>
-                <th style={{ width: 72 }}>状态</th>
-                <th style={{ width: 140 }}>操作</th>
+                <th style={{ width: 62 }}>浏览量</th>
+                <th style={{ width: 48 }}>状态</th>
+                <th style={{ width: 104 }}>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -570,22 +558,19 @@ export default function ProductListPage({ onEditProduct }) {
                       onChange={() => toggleOne(row.id)}
                     />
                   </td>
-                  <td><Thumb kind={row.thumb} /></td>
+                  <td><Thumb kind={row.thumb} imageUrl={row.mainImages?.[0]?.url} alt={row.name} /></td>
                   <td>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                       <span className="pl-name" title={row.name}>{row.name}</span>
-                      <ProductMarks row={row} />
-                      {isV2 && !row.contentHtml && !row.optimizing && (
-                        <span className="pl-v2-badge is-empty-desc">空详情</span>
-                      )}
-                      {isV2 && pendingTaskMap.has(row.id) && (
+                      <ProductMarks row={row} isV2={isV2} />
+                      {pendingTaskMap.has(row.id) && (
                         <button
                           type="button"
                           className="pl-v2-badge is-pending-review"
                           style={{ border: "1px solid #bfdbfe" }}
                           onClick={() => openBatchTaskBox(pendingTaskMap.get(row.id).id)}
                         >
-                          待审稿
+                          优化稿待审
                         </button>
                       )}
                     </div>
@@ -633,20 +618,27 @@ export default function ProductListPage({ onEditProduct }) {
       {toast ? <div className="pl-toast" role="status">{toast}</div> : null}
       <ProductCreateDialog
         open={creating}
+        phaseMode={phaseTab}
         onClose={() => setCreating(false)}
         onOpenEditor={(product) => onEditProduct?.(product)}
         onPublished={(saved) => setToast(`已发布产品「${saved.name}」`)}
+        onStashed={() => setToast("已暂存至 AI 草稿箱")}
+        onHandOffToBatch={openBatchFromSingleHandoff}
       />
       <ProductBatchWorkbenchModal
         open={batchModal.open}
         initialMode={batchModal.mode}
         targetRows={batchModal.rows}
         focusItemId={batchModal.focusItemId}
-        onClose={() => setBatchModal((prev) => ({ ...prev, open: false }))}
+        handoffBundle={batchModal.handoffBundle}
+        onClose={() => setBatchModal((prev) => ({ ...prev, open: false, handoffBundle: null }))}
         onOpenEditor={(product) => onEditProduct?.(product)}
-        onBatchPublished={(list) => {
+        onBatchPublished={(res) => {
           setSelected([]);
-          setToast(`已批量发布 ${list.length} 个产品`);
+          const parts = [];
+          if (res?.createdCount) parts.push(`新增发布 ${res.createdCount} 个`);
+          if (res?.updatedCount) parts.push(`覆盖更新 ${res.updatedCount} 个`);
+          setToast(parts.length ? `已完成：${parts.join("，")}` : `已提交 ${res?.records?.length || 0} 个产品`);
         }}
       />
     </div>
