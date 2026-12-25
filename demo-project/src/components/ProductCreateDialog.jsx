@@ -3,6 +3,11 @@ import { createPortal } from "react-dom";
 import { AiSpark } from "./Icons";
 import ProductLayoutStyleBar from "./ProductLayoutStyleBar";
 import ProductSplitConfirmView from "./ProductSplitConfirmView";
+import MaterialUploadBox, {
+  MATERIAL_FORMAT_SHORT,
+  MATERIAL_MAX_FILES,
+  partitionMaterialFiles,
+} from "./MaterialUploadBox";
 import {
   buildSplitBundleFromSingleInput,
   composeFactsText,
@@ -26,6 +31,10 @@ import {
   publishProductRecord,
   trackPdpEvent,
 } from "../productStore";
+import {
+  deleteParsedCaseFile,
+  uploadAndParseCaseFiles,
+} from "../caseAgentClient";
 import "./product-ai-workbench.css";
 
 function createEmptyForm() {
@@ -104,6 +113,7 @@ export default function ProductCreateDialog({
   const [rawOpen, setRawOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [uploadNotice, setUploadNotice] = useState("");
+  const [uploadedFiles, setUploadedFiles] = useState([]);
   const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState("");
 
@@ -146,7 +156,6 @@ export default function ProductCreateDialog({
   const timersRef = useRef([]);
   const clockRef = useRef(0);
   const pickedRawRef = useRef("");
-  const materialFileRef = useRef(null);
   const imageFileRef = useRef(null);
   const refineInputRef = useRef(null);
   const requestCloseRef = useRef(() => {});
@@ -175,6 +184,7 @@ export default function ProductCreateDialog({
     setRawOpen(false);
     setMoreOpen(false);
     setUploadNotice("");
+    setUploadedFiles([]);
     setExtracting(false);
     setError("");
     setPhase("idle");
@@ -263,6 +273,7 @@ export default function ProductCreateDialog({
   function applyDemoPreset(preset) {
     revokeBlobImages(imagesRef.current);
     pickedRawRef.current = "";
+    setUploadedFiles([]);
     setFormTab(preset.tab || "detail");
     setForm((prev) => ({
       ...createEmptyForm(),
@@ -277,36 +288,162 @@ export default function ProductCreateDialog({
     setUploadNotice("");
   }
 
-  function handleMaterialFile(file) {
-    if (!file) return;
-    const name = file.name;
-    pickedRawRef.current = "";
-    const isTextLike = /\.(txt|md|csv)$/i.test(name) || file.type.startsWith("text/");
-    if (isTextLike) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const text = String(reader.result || "").trim();
-        patchForm({
-          uploadedFileName: name,
-          uploadedText: text.slice(0, 2000),
-          rawMaterial: form.rawMaterial.trim()
-            ? `${form.rawMaterial.trim()}\n${text.slice(0, 2000)}`
-            : text.slice(0, 2000),
-        });
-        setUploadNotice(`已导入 ${name}`);
-      };
-      reader.readAsText(file);
-    } else {
-      const fallbackText = `来源规格书《${name}》：公称规格按实测图纸配置；表面防腐处理：环保镀锌；出厂附材质检验单。`;
-      patchForm({
-        uploadedFileName: name,
-        uploadedText: fallbackText,
-        rawMaterial: form.rawMaterial.trim()
-          ? `${form.rawMaterial.trim()}\n${fallbackText}`
-          : fallbackText,
-      });
-      setUploadNotice(`已导入 ${name}`);
+  async function handleMaterialFiles(fileList) {
+    const { docs, images, rejected, overflowCount } = partitionMaterialFiles(
+      fileList,
+      {
+        existingCount: uploadedFiles.length,
+        maxFiles: MATERIAL_MAX_FILES,
+        allowImages: true,
+      },
+    );
+
+    if (images.length) {
+      handleUploadImages(images);
     }
+
+    const notices = [];
+    if (rejected.length) {
+      const names = rejected.slice(0, 2).map((f) => f.name).join("、");
+      setError(
+        `不支持「${names}${rejected.length > 2 ? " 等" : ""}」，请上传 ${MATERIAL_FORMAT_SHORT} 文档`,
+      );
+    } else if (overflowCount > 0) {
+      setError(`单次最多上传 ${MATERIAL_MAX_FILES} 个文档，已跳过超出部分`);
+    } else {
+      setError("");
+    }
+
+    if (docs.length) {
+      pickedRawRef.current = "";
+      const placeholders = docs.map((file, idx) => ({
+        id: `pfile_tmp_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        fileId: "",
+        name: file.name,
+        size: file.size || 0,
+        charCount: 0,
+        preview: "",
+        warning: "",
+        status: "parsing",
+        text: "",
+      }));
+      const tempIds = new Set(placeholders.map((p) => p.id));
+      setUploadedFiles((prev) => [...prev, ...placeholders]);
+
+      let resolvedEntries = [];
+      let serverWarnings = [];
+      try {
+        // 调用后端真实解析（产品本地引擎需在内存中持有文本，但绝不回填到输入框）
+        const res = await uploadAndParseCaseFiles(docs, { includeText: true });
+        const list = Array.isArray(res?.files) ? res.files : [];
+        resolvedEntries = placeholders.map((ph, idx) => {
+          const item = list[idx];
+          if (!item) return { ...ph, status: "error", warning: "未收到解析结果" };
+          if (item.warning) serverWarnings.push(`${item.name}：${item.warning}`);
+          return {
+            id: item.fileId || ph.id,
+            fileId: item.fileId || "",
+            name: item.name || ph.name,
+            size: item.size ?? ph.size,
+            charCount: Number(item.charCount) || 0,
+            preview: item.preview || "",
+            warning: item.warning || "",
+            status: "ready",
+            text: String(item.text || ""),
+          };
+        });
+      } catch {
+        resolvedEntries = await Promise.all(
+          docs.map(
+            (file, idx) =>
+              new Promise((resolve) => {
+                const ph = placeholders[idx];
+                const isTextLike =
+                  /\.(txt|md|csv)$/i.test(file.name) ||
+                  (file.type && file.type.startsWith("text/"));
+                if (isTextLike) {
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    const txt = String(reader.result || "").trim();
+                    resolve({
+                      ...ph,
+                      status: "ready",
+                      charCount: txt.length,
+                      preview: txt.replace(/\s+/g, " ").slice(0, 120),
+                      text: txt,
+                    });
+                  };
+                  reader.onerror = () =>
+                    resolve({ ...ph, status: "error", warning: "本地读取失败" });
+                  reader.readAsText(file);
+                } else {
+                  const fallback = `来源规格书《${file.name}》：公称规格按实测图纸配置；表面防腐处理：环保镀锌；出厂附材质检验单。`;
+                  resolve({
+                    ...ph,
+                    status: "ready",
+                    charCount: fallback.length,
+                    preview: fallback.slice(0, 120),
+                    text: fallback,
+                  });
+                }
+              }),
+          ),
+        );
+      }
+
+      setUploadedFiles((prev) => {
+        const nextList = [
+          ...prev.filter((item) => !tempIds.has(item.id)),
+          ...resolvedEntries,
+        ];
+        const readyList = nextList.filter((item) => item.status === "ready");
+        setForm((cur) => ({
+          ...cur,
+          uploadedFileName: readyList.map((f) => f.name).join("、"),
+          uploadedText: readyList.map((f) => f.text).filter(Boolean).join("\n\n"),
+        }));
+        return nextList;
+      });
+
+      if (serverWarnings.length) {
+        setError(serverWarnings[0]);
+      }
+
+      const okCount = resolvedEntries.filter((x) => x.status === "ready").length;
+      const totalChars = resolvedEntries.reduce((sum, x) => sum + (x.charCount || 0), 0);
+      if (okCount > 0) {
+        notices.push(
+          okCount === 1
+            ? `已解析「${resolvedEntries[0].name}」（${totalChars.toLocaleString()} 字，已暂存后端）`
+            : `已解析 ${okCount} 个文件（共 ${totalChars.toLocaleString()} 字，已暂存后端）`,
+        );
+      }
+    }
+
+    if (images.length) {
+      notices.push(`已将 ${images.length} 张图片加入产品图片`);
+    }
+    if (notices.length) {
+      setUploadNotice(notices.join(" · "));
+    }
+  }
+
+  function handleRemoveMaterialFile(fileId) {
+    const target = uploadedFiles.find((item) => item.id === fileId);
+    const nextList = uploadedFiles.filter((item) => item.id !== fileId);
+    setUploadedFiles(nextList);
+    if (target?.fileId) {
+      deleteParsedCaseFile(target.fileId);
+    }
+    const readyList = nextList.filter((item) => item.status === "ready");
+    setForm((prev) => ({
+      ...prev,
+      uploadedFileName: readyList.map((f) => f.name).join("、"),
+      uploadedText: readyList.map((f) => f.text).filter(Boolean).join("\n\n"),
+    }));
+    setUploadNotice(
+      nextList.length > 0 ? `已移除「${target?.name || "文件"}」` : "",
+    );
   }
 
   function applyExtractedFields(rawSlice) {
@@ -338,7 +475,9 @@ export default function ProductCreateDialog({
         next.specialCompliance = extracted.specialCompliance;
         filledCount += 1;
       }
-      next.rawMaterial = rawSlice;
+      if (form.rawMaterial.trim()) {
+        next.rawMaterial = rawSlice;
+      }
       return next;
     });
     setFormTab("detail");
@@ -347,7 +486,13 @@ export default function ProductCreateDialog({
   }
 
   function handleExtractFromMaterial() {
-    const raw = form.rawMaterial.trim();
+    if (uploadedFiles.some((f) => f.status === "parsing")) {
+      setError("文件正在解析中，请稍候…");
+      return;
+    }
+    const raw = [form.rawMaterial.trim(), form.uploadedText.trim()]
+      .filter(Boolean)
+      .join("\n\n");
     if (!raw || extracting) return;
     setExtracting(true);
     setError("");
@@ -515,14 +660,20 @@ export default function ProductCreateDialog({
   }
 
   function handleRequestGenerate() {
+    if (uploadedFiles.some((f) => f.status === "parsing")) {
+      setError("文件正在解析中，请稍候…");
+      return;
+    }
+    const combinedRaw = [form.rawMaterial.trim(), form.uploadedText.trim()]
+      .filter(Boolean)
+      .join("\n\n");
     if (formTab === "detail") {
       if (!form.productName.trim()) {
         setError("请填写产品名称");
         return;
       }
     } else {
-      const rawLen = form.rawMaterial.trim().length;
-      if (rawLen < 15 && !form.uploadedFileName) {
+      if (combinedRaw.length < 15) {
         setError("请粘贴至少 15 字的产品素材或上传文档");
         return;
       }
@@ -530,8 +681,8 @@ export default function ProductCreateDialog({
 
     const inspectText =
       formTab === "simple"
-        ? form.rawMaterial.trim()
-        : [form.rawMaterial, form.specs, form.highlightsAndScenes]
+        ? combinedRaw
+        : [combinedRaw, form.specs, form.highlightsAndScenes]
             .map((s) => String(s || "").trim())
             .filter(Boolean)
             .join("\n");
@@ -1062,51 +1213,21 @@ export default function ProductCreateDialog({
                         </label>
                         {uploadNotice && <span className="pdp-ok-mini">{uploadNotice}</span>}
                       </div>
-                      <div className="pdp-source-box">
-                        <textarea
-                          id="pdp-simple-raw"
-                          className="pdp-textarea"
-                          rows={5}
-                          value={form.rawMaterial}
-                          placeholder="粘贴产品手册、参数表、报价单或聊天介绍，也可上传文档（含多个产品会自动拆条，支持单品精修或批量生成）"
-                          onChange={(e) => {
-                            pickedRawRef.current = "";
-                            patchForm({ rawMaterial: e.target.value });
-                          }}
-                        />
-                        <div className="pdp-source-actions">
-                          {form.uploadedFileName ? (
-                            <span className="pdp-file-name" title={form.uploadedFileName}>
-                              {form.uploadedFileName}
-                              <button
-                                type="button"
-                                aria-label="移除文档"
-                                onClick={() => patchForm({ uploadedFileName: "", uploadedText: "" })}
-                              >
-                                ×
-                              </button>
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              className="pdp-link-btn"
-                              onClick={() => materialFileRef.current?.click()}
-                            >
-                              上传 Word / PDF / TXT
-                            </button>
-                          )}
-                          <input
-                            ref={materialFileRef}
-                            type="file"
-                            accept=".txt,.md,.csv,.doc,.docx,.pdf"
-                            hidden
-                            onChange={(e) => {
-                              handleMaterialFile(e.target.files?.[0]);
-                              e.target.value = "";
-                            }}
-                          />
-                        </div>
-                      </div>
+                      <MaterialUploadBox
+                        id="pdp-simple-raw"
+                        variant="product"
+                        rows={5}
+                        value={form.rawMaterial}
+                        placeholder="粘贴产品手册、参数表、报价单或聊天介绍，也可直接拖入文档（含多个产品会自动拆条，支持单品精修或批量生成）"
+                        onChange={(val) => {
+                          pickedRawRef.current = "";
+                          patchForm({ rawMaterial: val });
+                        }}
+                        files={uploadedFiles}
+                        onFilesSelected={handleMaterialFiles}
+                        onRemoveFile={handleRemoveMaterialFile}
+                        allowImages
+                      />
                     </div>
 
                     <div className="pdp-field">
@@ -1147,68 +1268,38 @@ export default function ProductCreateDialog({
                           )}
                         </span>
                       </div>
-                      {rawOpen ? (
-                        <div className="pdp-source-box">
-                          <textarea
-                            className="pdp-textarea"
-                            rows={3}
-                            value={form.rawMaterial}
-                            placeholder="粘贴产品手册、参数表、报价单或聊天介绍，支持 AI 提取填入下方"
-                            onChange={(e) => {
-                              pickedRawRef.current = "";
-                              patchForm({ rawMaterial: e.target.value });
-                            }}
-                          />
-                          <div className="pdp-source-actions">
-                            {form.uploadedFileName ? (
-                              <span className="pdp-file-name" title={form.uploadedFileName}>
-                                {form.uploadedFileName}
-                                <button
-                                  type="button"
-                                  aria-label="移除文档"
-                                  onClick={() => patchForm({ uploadedFileName: "", uploadedText: "" })}
-                                >
-                                  ×
-                                </button>
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                className="pdp-link-btn"
-                                onClick={() => materialFileRef.current?.click()}
-                              >
-                                上传 Word / PDF / TXT
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="pdp-extract-btn"
-                              disabled={extracting || !form.rawMaterial.trim()}
-                              onClick={handleExtractFromMaterial}
-                            >
-                              {extracting ? "提取中…" : "AI 提取并填入下方"}
-                            </button>
-                            <input
-                              ref={materialFileRef}
-                              type="file"
-                              accept=".txt,.md,.csv,.doc,.docx,.pdf"
-                              hidden
-                              onChange={(e) => {
-                                handleMaterialFile(e.target.files?.[0]);
-                                e.target.value = "";
-                              }}
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <button type="button" className="pdp-source-slot" onClick={() => setRawOpen(true)}>
-                          {sourcePreview ? (
-                            <span className="pdp-source-preview">{sourcePreview}</span>
-                          ) : (
-                            <span className="pdp-source-empty">+ 粘贴或导入</span>
-                          )}
-                        </button>
-                      )}
+                      <MaterialUploadBox
+                        variant="product"
+                        rows={3}
+                        value={form.rawMaterial}
+                        placeholder="粘贴产品手册、参数表、报价单或聊天介绍，也可直接拖入文件，支持 AI 提取填入下方"
+                        onChange={(val) => {
+                          pickedRawRef.current = "";
+                          patchForm({ rawMaterial: val });
+                        }}
+                        files={uploadedFiles}
+                        onFilesSelected={handleMaterialFiles}
+                        onRemoveFile={handleRemoveMaterialFile}
+                        allowImages
+                        collapsed={!rawOpen}
+                        onExpand={() => setRawOpen(true)}
+                        collapsedPreview={sourcePreview}
+                        collapsedEmptyText="+ 粘贴资料，或拖入 / 上传文件"
+                        rightActions={
+                          <button
+                            type="button"
+                            className="pdp-extract-btn"
+                            disabled={
+                              extracting ||
+                              uploadedFiles.some((f) => f.status === "parsing") ||
+                              (!form.rawMaterial.trim() && !form.uploadedText.trim())
+                            }
+                            onClick={handleExtractFromMaterial}
+                          >
+                            {extracting ? "提取中…" : "AI 提取并填入下方"}
+                          </button>
+                        }
+                      />
                     </div>
 
                     <div className="pdp-field">

@@ -1,0 +1,409 @@
+/* 通用“文本输入 + 上传文件 + 全框拖拽落放”素材框 */
+
+.mub-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #d5dbe5;
+  border-radius: 6px;
+  background: #f8fafc;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.mub-box.mub-variant-product {
+  background: #ffffff;
+}
+
+.mub-box:focus-within {
+  border-color: #2563eb;
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.1);
+}
+
+.mub-box.is-dragging {
+  border: 1.5px dashed #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+/* 顶部已上传文件胶囊 */
+.mub-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mub-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 7px 3px 5px;
+  border: 1px solid #dbe4f3;
+  border-radius: 4px;
+  background: #ffffff;
+  font-size: 12px;
+  color: #1e293b;
+  line-height: 1.3;
+}
+
+.mub-file-chip.is-parsing {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.mub-file-chip.is-parsing .mub-file-size {
+  color: #2563eb;
+}
+
+.mub-file-chip.is-warn {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.mub-file-chip.is-warn .mub-file-size {
+  color: #b45309;
+}
+
+.mub-file-chip.is-error {
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+
+.mub-file-chip.is-error .mub-file-size {
+  color: #dc2626;
+}
+
+.mub-file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.mub-file-badge.is-pdf {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.mub-file-badge.is-doc {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.mub-file-badge.is-xls {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.mub-file-badge.is-ppt {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+.mub-file-badge.is-txt {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.mub-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.mub-file-size {
+  color: #94a3b8;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.mub-file-del {
+  border: none;
+  background: none;
+  padding: 0 2px;
+  color: #94a3b8;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mub-file-del:hover {
+  color: #dc2626;
+}
+
+/* 输入框 */
+.mub-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: #0f172a;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+  min-height: 68px;
+}
+
+.mub-textarea::placeholder {
+  color: #94a3b8;
+}
+
+/* 底部工具条 */
+.mub-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.mub-foot-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.mub-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 「上传文件」按钮 + 悬停文字提示 */
+.mub-upload-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.mub-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #1d4ed8;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.mub-upload-btn:hover {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.mub-upload-btn:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.35);
+  outline-offset: 1px;
+}
+
+.mub-btn-ico {
+  flex-shrink: 0;
+}
+
+.mub-drag-hint {
+  font-size: 11.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* 悬停 Tooltip */
+.mub-tooltip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 9px);
+  z-index: 40;
+  width: 288px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #f8fafc;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
+  text-align: left;
+  line-height: 1.45;
+}
+
+.mub-tooltip::after {
+  content: "";
+  position: absolute;
+  left: 24px;
+  top: 100%;
+  border: 5px solid transparent;
+  border-top-color: #0f172a;
+}
+
+.mub-upload-wrap:hover .mub-tooltip,
+.mub-upload-wrap:focus-within .mub-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+.mub-tooltip-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.mub-tooltip-desc {
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.mub-tooltip-meta {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+/* 拖拽文件悬停全框浮层（对齐“在此处拖放文件”心智，保持商务蓝克制风格） */
+.mub-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border-radius: 5px;
+  background: rgba(239, 246, 255, 0.94);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+  animation: mubFadeIn 0.14s ease-out;
+}
+
+.mub-drop-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.mub-drop-ico {
+  animation: mubFloat 1.5s ease-in-out infinite;
+}
+
+.mub-drop-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #0f172a;
+  letter-spacing: 0.01em;
+}
+
+.mub-drop-sub {
+  font-size: 11.5px;
+  color: #475569;
+  line-height: 1.45;
+  max-width: 340px;
+}
+
+/* 折叠态：也支持直接把文件拖到槽位上展开并上传 */
+.mub-collapsed {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid #d5dbe5;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.mub-collapsed.mub-variant-product {
+  background: #ffffff;
+}
+
+.mub-collapsed:hover {
+  border-color: #94a3b8;
+}
+
+.mub-collapsed.is-dragging {
+  border: 1.5px dashed #2563eb;
+  background: #eff6ff;
+}
+
+.mub-collapsed-empty {
+  color: #1d4ed8;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.mub-collapsed-preview {
+  overflow: hidden;
+  color: #0f172a;
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mub-collapsed-drop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #1d4ed8;
+  font-size: 12.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+@keyframes mubFadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes mubFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}

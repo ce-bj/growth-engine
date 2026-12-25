@@ -3,3 +3,6 @@ fastapi>=0.115
 uvicorn>=0.32
 json-repair>=0.30
 openai>=1.0
+python-multipart>=0.0.9
+pypdf>=5.0
+pillow>=10.0

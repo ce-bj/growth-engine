@@ -363,6 +363,11 @@ function customerCaseTarget(reqUrl) {
   if (incoming.pathname === "/api/customer-case/run") return `${CASE_AGENT_URL}/api/customer-case/run`;
   if (incoming.pathname === "/api/customer-case/rerender") return `${CASE_AGENT_URL}/api/customer-case/rerender`;
   if (incoming.pathname === "/api/customer-case/analyze-material") return `${CASE_AGENT_URL}/api/customer-case/analyze-material`;
+  if (incoming.pathname === "/api/customer-case/parse-files") return `${CASE_AGENT_URL}/api/customer-case/parse-files`;
+  const uploadedFile = incoming.pathname.match(/^\/api\/customer-case\/files\/([^/]+)$/);
+  if (uploadedFile) return `${CASE_AGENT_URL}/api/customer-case/files/${uploadedFile[1]}`;
+  const uploadedImg = incoming.pathname.match(/^\/api\/customer-case\/uploads\/([^/]+)\/([^/]+)$/);
+  if (uploadedImg) return `${CASE_AGENT_URL}/api/customer-case/uploads/${uploadedImg[1]}/${uploadedImg[2]}`;
   const trace = incoming.pathname.match(/^\/api\/customer-case\/trace\/([^/]+)$/);
   if (trace) return `${CASE_AGENT_URL}/api/customer-case/trace/${trace[1]}${incoming.search}`;
   return "";

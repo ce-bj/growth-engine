@@ -11,6 +11,16 @@ export function caseAgentBase() {
   return `${chatApiUrl().replace(/\/api\/chat\/?$/, "")}/api/customer-case`;
 }
 
+export function resolveCaseAssetUrl(urlOrPath) {
+  const raw = String(urlOrPath || "").trim();
+  if (!raw) return "";
+  if (/^(https?:|data:|blob:)/i.test(raw)) return raw;
+  if (raw.startsWith("/api/customer-case/")) {
+    return `${chatApiUrl().replace(/\/api\/chat\/?$/, "")}${raw}`;
+  }
+  return `${caseAgentBase()}${raw.startsWith("/") ? raw : `/${raw}`}`;
+}
+
 export async function fetchCaseAgentHealth() {
   const response = await fetch(`${caseAgentBase()}/health`, {
     signal: AbortSignal.timeout(4000),
@@ -29,6 +39,49 @@ export async function fetchCaseActivity(traceId, after = 0, peek = false) {
   return response.json();
 }
 
+export async function uploadAndParseCaseFiles(files, { includeText = false } = {}) {
+  const formData = new FormData();
+  Array.from(files || []).forEach((file) => {
+    formData.append("files", file, file.name);
+  });
+  const query = includeText ? "?includeText=1" : "";
+  let response;
+  try {
+    response = await fetch(`${caseAgentBase()}/parse-files${query}`, {
+      method: "POST",
+      body: formData,
+      signal: AbortSignal.timeout(45000),
+    });
+  } catch (error) {
+    if (error?.name === "TimeoutError") {
+      throw new Error("文件解析超时，请缩小文件体积后重试");
+    }
+    throw new Error("未连上文档解析服务");
+  }
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.error || `文件解析失败（${response.status}）`);
+  }
+  return data;
+}
+
+export async function deleteParsedCaseFile(fileId) {
+  if (!fileId) return;
+  try {
+    await fetch(`${caseAgentBase()}/files/${encodeURIComponent(fileId)}`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    // 清理失败不阻塞前端操作
+  }
+}
+
 export async function analyzeCaseMaterial(payload) {
   let response;
   try {
@@ -36,7 +89,7 @@ export async function analyzeCaseMaterial(payload) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(40000),
+      signal: AbortSignal.timeout(75000),
     });
   } catch (error) {
     if (error?.name === "TimeoutError") {

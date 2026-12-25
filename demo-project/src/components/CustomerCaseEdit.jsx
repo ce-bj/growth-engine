@@ -673,7 +673,7 @@ export default function CustomerCaseEdit({
           tags: form.tags || [],
         }}
         onClose={() => setAiOpen(false)}
-        onStashed={isV2 ? () => setToast("已暂存至「AI 案例任务箱」") : undefined}
+        onStashed={isV2 ? (msg) => setToast(msg || "已暂存至「AI 案例任务箱」") : undefined}
         onCommit={(draft, status) => {
           const next = {
             ...form,

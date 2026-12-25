@@ -12,6 +12,7 @@
 import {
   CASE_CATEGORIES,
   CASE_SITE_ARCHIVE,
+  buildAutoAnonymousClientName,
   extractCaseFields,
   extractExistingImages,
   formatNow,
@@ -216,9 +217,9 @@ export function buildOptimizeBatchItems(caseRows = []) {
 }
 
 /**
- * 将多案例识别结果（本地或真实 Agent）组装为统一「拆案例确认清单」数据包
- * - 每篇默认 anonymityMode = "anonymous"，保护甲方隐私与 NDA
- * - 已上传图片不自动分配，全部进入 unassignedImages 待归属池
+ * 将多案例识别结果（本地或真实 Agent）组装为统一「结构化拆案例清单」数据包
+ * - 结构化提取：案例名称、客户名称（公开用真实公开名，匿名优先原文脱敏名或自动自创）、客户所属行业、核心需求与交付内容、交付成果/量化指标/客户原话、关联本站产品、实拍图
+ * - 已上传图片不自动分配，全部进入 unassignedImages 待归属池，同时也支持在单条案例内直接上传图片
  */
 export function buildCaseSplitBundle({
   detectedCases = [],
@@ -233,39 +234,88 @@ export function buildCaseSplitBundle({
     const extracted = extractCaseFields(slice);
     const category =
       (Array.isArray(raw.categories) && raw.categories[0]) ||
+      raw.category ||
       extracted.categories?.[0] ||
       defaultCategory;
 
-    const inferredDisplay =
-      String(raw.customerDisplayName || extracted.customerDisplayName || "").trim() ||
-      (extracted.industry ? `某${extracted.industry.replace(/项目|系统|平台/g, "").slice(0, 10)}客户` : "某行业客户");
+    const industry = String(raw.industry || extracted.industry || baseForm.industry || "").trim();
+
+    // 客户名称策略：原文给出真实公开名称则走 public 并用真名；否则走 anonymous，有脱敏称谓用原文，没有则自动自创
+    const rawMode =
+      raw.anonymityMode === "public" || raw.anonymityMode === "anonymous"
+        ? raw.anonymityMode
+        : extracted.anonymityMode || "anonymous";
+    const rawDisplayName = String(raw.customerDisplayName || extracted.customerDisplayName || "").trim();
+    const isPublic = rawMode === "public" && Boolean(rawDisplayName) && !/某|匿名|脱敏/.test(rawDisplayName);
+    const autoAnonymousName = buildAutoAnonymousClientName(industry, slice);
+    const customerDisplayName = isPublic
+      ? rawDisplayName
+      : rawDisplayName || autoAnonymousName;
+    const isAutoAnonymous = !isPublic && !rawDisplayName;
+
+    const challenge = String(raw.challenge || extracted.challenge || slice).trim();
+    const outcomes = String(raw.outcomes || extracted.outcomes || "").trim();
+    const productIds = (
+      Array.isArray(raw.productIds) && raw.productIds.length
+        ? raw.productIds
+        : Array.isArray(extracted.productIds)
+          ? extracted.productIds
+          : []
+    ).slice(0, 3);
+
+    const matchedImages = (Array.isArray(raw.images) ? raw.images : [])
+      .filter((img) => img?.url)
+      .slice(0, 4)
+      .map((img, iIdx) => ({
+        id: img.id || `cimg-${Date.now()}-${idx}-${iIdx}`,
+        url: img.url,
+        caption: img.caption || img.name || `文档配图 ${iIdx + 1}`,
+      }));
 
     return {
       id: raw.id || `csplit-${Date.now()}-${idx}`,
-      title: String(raw.title || `案例 ${idx + 1}`).trim(),
-      brief: String(raw.brief || slice.slice(0, 60)).trim(),
-      hasMetrics: Boolean(raw.hasMetrics || extracted.outcomes),
+      title: String(raw.title || extracted.title || `案例 ${idx + 1}`).trim(),
+      brief: String(raw.brief || challenge.slice(0, 64) || slice.slice(0, 60)).trim(),
+      hasMetrics: Boolean(raw.hasMetrics || outcomes),
       rawSlice: slice,
       category,
-      industry: String(raw.industry || extracted.industry || baseForm.industry || "").trim(),
-      anonymityMode: "anonymous",
-      customerDisplayName: inferredDisplay,
-      challenge: extracted.challenge || slice,
-      outcomes: extracted.outcomes || "",
-      productIds: Array.isArray(extracted.productIds) ? extracted.productIds : [],
-      images: [],
+      industry,
+      anonymityMode: isPublic ? "public" : "anonymous",
+      customerDisplayName,
+      anonClientName: isPublic ? autoAnonymousName : customerDisplayName,
+      publicClientName: isPublic ? rawDisplayName : "",
+      autoAnonymousName,
+      isAutoAnonymous,
+      challenge,
+      outcomes,
+      productIds,
+      images: matchedImages,
       sourceLabel: sourceEngine === "real" ? `Agent 拆条#${idx + 1}` : `拆条#${idx + 1}`,
     };
   });
 
+  const assignedUrls = new Set();
+  items.forEach((it) => {
+    (it.images || []).forEach((img) => {
+      if (img?.url) assignedUrls.add(img.url);
+    });
+  });
+
+  const seenPoolUrls = new Set();
   const unassignedImages = (uploadedImages || [])
-    .filter((img) => img?.url)
+    .filter((img) => {
+      if (!img?.url || assignedUrls.has(img.url) || seenPoolUrls.has(img.url)) return false;
+      seenPoolUrls.add(img.url);
+      return true;
+    })
     .map((img, idx) => ({
       id: img.id || `cuimg-${Date.now()}-${idx}`,
       name: img.name || img.caption || `现场实拍图_${idx + 1}.jpg`,
       url: img.url,
       caption: img.caption || "",
-      reason: "多案例需手动指定所属项目，避免图文错配",
+      reason: img.fromDoc
+        ? `来自上传文档${img.page ? `第 ${img.page} 页` : ""}，可指派给对应案例`
+        : "多案例需手动指定所属项目，避免图文错配",
     }));
 
   return {
@@ -273,8 +323,8 @@ export function buildCaseSplitBundle({
     unassignedImages,
     sourceSummary:
       sourceEngine === "real"
-        ? `真实 Agent 识别并切片 ${items.length} 个独立案例`
-        : `识别并切片 ${items.length} 个独立案例`,
+        ? `真实 Agent 识别并结构化提取 ${items.length} 个独立案例`
+        : `识别并结构化提取 ${items.length} 个独立案例`,
   };
 }
 
@@ -290,6 +340,16 @@ export function mergeCaseSplitItems(items = [], selectedIds = []) {
     .filter(Boolean)
     .join("\n\n");
 
+  const mergedChallenge = picked
+    .map((it) => String(it.challenge || "").trim())
+    .filter(Boolean)
+    .join("\n");
+
+  const mergedOutcomes = picked
+    .map((it) => String(it.outcomes || "").trim())
+    .filter(Boolean)
+    .join("\n");
+
   const imgMap = new Map();
   picked.forEach((it) => {
     (it.images || []).forEach((img) => {
@@ -302,11 +362,12 @@ export function mergeCaseSplitItems(items = [], selectedIds = []) {
     ...primary,
     rawSlice: mergedSlice,
     brief: picked.map((it) => it.brief).filter(Boolean).join("；").slice(0, 90),
-    hasMetrics: picked.some((it) => it.hasMetrics) || Boolean(extracted.outcomes),
-    challenge: extracted.challenge || mergedSlice,
-    outcomes: extracted.outcomes || primary.outcomes,
+    hasMetrics: picked.some((it) => it.hasMetrics) || Boolean(mergedOutcomes || extracted.outcomes),
+    industry: primary.industry || extracted.industry || "",
+    challenge: mergedChallenge || extracted.challenge || mergedSlice,
+    outcomes: mergedOutcomes || extracted.outcomes || primary.outcomes,
     productIds: [...new Set(picked.flatMap((it) => it.productIds || []))].slice(0, 3),
-    images: [...imgMap.values()],
+    images: [...imgMap.values()].slice(0, 4),
     sourceLabel: `已合并 ${picked.length} 条`,
   };
 
@@ -314,7 +375,9 @@ export function mergeCaseSplitItems(items = [], selectedIds = []) {
   return items.map((it) => (it.id === primary.id ? merged : it)).filter((it) => !restSet.has(it.id));
 }
 
-function buildCaseInputForm(item, baseForm = {}, styleCfg = {}) {
+export function buildCaseInputForm(item, baseForm = {}, styleCfg = {}) {
+  const cleanTitle = String(item.title || "").trim();
+  const cleanProductIds = Array.isArray(item.productIds) ? item.productIds.slice(0, 3) : [];
   return {
     ...baseForm,
     rawMaterial: item.rawSlice || "",
@@ -323,10 +386,10 @@ function buildCaseInputForm(item, baseForm = {}, styleCfg = {}) {
     customerDisplayName: String(item.customerDisplayName || "").trim(),
     challenge: item.challenge || item.rawSlice || "",
     outcomes: item.outcomes || "",
-    productIds: item.productIds?.length ? [...item.productIds] : [],
-    autoMatch: true,
+    productIds: cleanProductIds,
+    autoMatch: cleanProductIds.length > 0 ? false : true,
     categories: item.category ? [item.category] : baseForm.categories || [],
-    customTitle: "",
+    customTitle: cleanTitle,
     layoutStyle: styleCfg.layoutStyle || baseForm.layoutStyle || "case_review",
     themeColor: styleCfg.themeColor || baseForm.themeColor || "#2563eb",
     keepImagesInPlain:
@@ -877,7 +940,10 @@ export function startCaseBatchRun({
   return { batchId, itemIds, state: getCaseBatchState() };
 }
 
-/** 单篇新建 / 一键优化弹窗暂存到 AI 案例任务箱（打通单篇与批量） */
+/**
+ * 单篇新建 / 一键优化弹窗暂存到 AI 案例任务箱（打通单篇与批量）
+ * - 默认 onlyActiveVersion = true：仅把当前选定的单一定稿版本存入任务箱，不带入生成弹窗中的其他历史微调版本
+ */
 export function stashSingleCaseDraft({
   mode = "create",
   engine = "local",
@@ -887,24 +953,28 @@ export function stashSingleCaseDraft({
   versions = [],
   activeVersionId = "",
   enabledL2 = [],
+  onlyActiveVersion = true,
+  batchLabel = "",
 }) {
   const taskType = mode === "optimize" ? "optimize" : "create";
   const stamp = nowShortStamp();
   const dayKey = stamp.slice(0, 5);
 
-  let singleBatch = state.batches.find((b) => b.taskType === "single" && b.createdAt.startsWith(dayKey));
-  if (!singleBatch) {
-    singleBatch = {
-      id: `cbatch-single-${Date.now()}`,
-      taskType: "single",
-      label: `单篇暂存 (${dayKey})`,
+  let targetBatch = batchLabel
+    ? null
+    : state.batches.find((b) => b.taskType === "single" && b.createdAt.startsWith(dayKey));
+  if (!targetBatch) {
+    targetBatch = {
+      id: `cbatch-single-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      taskType: batchLabel ? taskType : "single",
+      label: batchLabel || `手动暂存 (${dayKey})`,
       engine: engine === "real" ? "real" : "local",
       createdAt: stamp,
       running: false,
       stopped: false,
       config: {
         baseForm: { ...form },
-        enabledL2: enabledL2.length ? [...enabledL2] : CASE_SITE_ARCHIVE.fields.map((f) => f.key),
+        enabledL2: Array.isArray(enabledL2) ? [...enabledL2] : CASE_SITE_ARCHIVE.fields.map((f) => f.key),
         layoutStyle: draft.layoutStyle || form.layoutStyle || "case_review",
         themeColor: draft.themeColor || form.themeColor || "#2563eb",
         keepImagesInPlain: draft.keepImagesInPlain !== false,
@@ -915,7 +985,7 @@ export function stashSingleCaseDraft({
     };
     state = {
       ...state,
-      batches: [singleBatch, ...state.batches],
+      batches: [targetBatch, ...state.batches],
     };
   }
 
@@ -926,8 +996,27 @@ export function stashSingleCaseDraft({
       ? extractExistingImages(source?.body || "").length
       : (form.images || []).length;
 
-  const built =
-    Array.isArray(versions) && versions.length
+  const activeVerObj = Array.isArray(versions)
+    ? versions.find((v) => v.id === activeVersionId && v.id !== "v0") || versions[versions.length - 1]
+    : null;
+  const activeVerLabel = activeVerObj?.label || "V1";
+
+  const built = onlyActiveVersion
+    ? buildInitialCaseVersions(
+        { sourceCase: source, title: draft.title || source?.name || "未命名案例" },
+        {
+          draftTitle: draft.title || source?.name || "未命名案例",
+          draftSummary: draft.summary || "",
+          draftBody,
+          canonicalBody: draft.canonicalBody || draftBody,
+          layoutStyle: draft.layoutStyle || form.layoutStyle || "case_review",
+          themeColor: draft.themeColor || form.themeColor || "#2563eb",
+          keepImagesInPlain: draft.keepImagesInPlain !== false,
+          suggestedRefines: draft.suggestedRefines || [],
+        },
+        taskType,
+      )
+    : Array.isArray(versions) && versions.length
       ? {
           versions: versions.map((v) => ({
             ...v,
@@ -950,6 +1039,17 @@ export function stashSingleCaseDraft({
           taskType,
         );
 
+  if (onlyActiveVersion && built.versions?.length) {
+    built.versions = built.versions.map((v) =>
+      v.kind === "original"
+        ? v
+        : {
+            ...v,
+            instruction: activeVerLabel !== "V1" ? `暂存定稿（原 ${activeVerLabel}）` : "暂存定稿",
+          },
+    );
+  }
+
   const incoming = {
     sourceId: taskType === "optimize" ? source?.id || "" : "",
     sourceCase: taskType === "optimize" ? source : null,
@@ -968,6 +1068,7 @@ export function stashSingleCaseDraft({
     categories: draft.categories?.length ? [...draft.categories] : source?.categories || [CASE_CATEGORIES[0]],
     tags: [...(draft.tags || source?.tags || [])],
     cover: draft.cover || source?.cover || "",
+    images: Array.isArray(form.images) ? form.images.map((img) => ({ ...img })) : [],
     anonymityMode: taskType === "optimize" ? inferCaseAnonymity(source) : form.anonymityMode || "anonymous",
     customerDisplayName: form.customerDisplayName || "",
     layoutStyle: draft.layoutStyle || form.layoutStyle || "case_review",
@@ -979,7 +1080,7 @@ export function stashSingleCaseDraft({
     suggestedRefines: Array.isArray(draft.suggestedRefines) ? draft.suggestedRefines : [],
     engine: engine === "real" ? "real" : "local",
     inputForm: { ...form },
-    enabledL2: enabledL2.length ? [...enabledL2] : CASE_SITE_ARCHIVE.fields.map((f) => f.key),
+    enabledL2: Array.isArray(enabledL2) ? [...enabledL2] : CASE_SITE_ARCHIVE.fields.map((f) => f.key),
     status: "ready",
     errorMessage: "",
     savedCaseId: taskType === "optimize" ? source?.id || "" : "",
@@ -989,13 +1090,113 @@ export function stashSingleCaseDraft({
   };
 
   const [itemId] = appendOrMergeCaseItems({
-    batchId: singleBatch.id,
+    batchId: targetBatch.id,
     taskType,
     incomingItems: [incoming],
   });
-  state = { ...state, latestBatchId: singleBatch.id };
+  state = { ...state, latestBatchId: targetBatch.id };
   emit();
   return itemId;
+}
+
+/** 将多案例弹窗中选定/剩余的多个已生成案例（各自仅存当前选定版本）一次性暂存至 AI 案例任务箱 */
+export function stashMultipleCaseDrafts(entries = [], { engine = "local", enabledL2 = [] } = {}) {
+  const valid = (entries || []).filter((entry) => entry?.draft);
+  if (!valid.length) return [];
+  const stamp = nowShortStamp();
+  const batch = {
+    id: `cbatch-stash-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    taskType: "create",
+    label: `多案例暂存 · ${valid.length} 篇 (${stamp.slice(6)})`,
+    engine: engine === "real" ? "real" : "local",
+    createdAt: stamp,
+    running: false,
+    stopped: false,
+    config: {
+      baseForm: { ...(valid[0].form || {}) },
+      enabledL2: Array.isArray(enabledL2) ? [...enabledL2] : CASE_SITE_ARCHIVE.fields.map((f) => f.key),
+      layoutStyle: valid[0].draft?.layoutStyle || valid[0].form?.layoutStyle || "case_review",
+      themeColor: valid[0].draft?.themeColor || valid[0].form?.themeColor || "#2563eb",
+      keepImagesInPlain: valid[0].draft?.keepImagesInPlain !== false,
+      keepTitle: false,
+      sharedExtra: "",
+      language: valid[0].form?.language || "zh",
+    },
+  };
+  state = {
+    ...state,
+    batches: [batch, ...state.batches],
+  };
+
+  const incomingItems = valid.map(({ form = {}, draft = {}, activeVersionLabel = "V1" }) => {
+    const draftBody = draft.body || "";
+    const origImageCount = (form.images || []).length;
+    const built = buildInitialCaseVersions(
+      { sourceCase: null, title: draft.title || "未命名案例" },
+      {
+        draftTitle: draft.title || "未命名案例",
+        draftSummary: draft.summary || "",
+        draftBody,
+        canonicalBody: draft.canonicalBody || draftBody,
+        layoutStyle: draft.layoutStyle || form.layoutStyle || "case_review",
+        themeColor: draft.themeColor || form.themeColor || "#2563eb",
+        keepImagesInPlain: draft.keepImagesInPlain !== false,
+        suggestedRefines: draft.suggestedRefines || [],
+      },
+      "create",
+    );
+    built.versions = built.versions.map((v) => ({
+      ...v,
+      instruction: activeVersionLabel !== "V1" ? `暂存定稿（原 ${activeVersionLabel}）` : "暂存定稿",
+    }));
+    return {
+      sourceId: "",
+      sourceCase: null,
+      sourceUpdatedAt: "",
+      origStatus: "draft",
+      origWordCount: 0,
+      newWordCount: plainWordCount(draftBody),
+      origImageCount,
+      retainedImageCount: draft.quality?.retainedImageCount || origImageCount,
+      removedComplianceCount: draft.quality?.removedComplianceCount || 0,
+      title: draft.title || "未命名案例",
+      draftTitle: draft.title || "未命名案例",
+      draftSummary: draft.summary || "",
+      draftBody,
+      canonicalBody: draft.canonicalBody || draftBody,
+      categories: draft.categories?.length ? [...draft.categories] : form.categories || [CASE_CATEGORIES[0]],
+      tags: [...(draft.tags || [])],
+      cover: draft.cover || form.images?.[0]?.url || "",
+      images: Array.isArray(form.images) ? form.images.map((img) => ({ ...img })) : [],
+      anonymityMode: form.anonymityMode || "anonymous",
+      customerDisplayName: form.customerDisplayName || "",
+      layoutStyle: draft.layoutStyle || form.layoutStyle || "case_review",
+      themeColor: draft.themeColor || form.themeColor || "#2563eb",
+      keepImagesInPlain: draft.keepImagesInPlain !== false,
+      keepTitle: false,
+      traceId: draft.traceId || createCaseTraceId(),
+      tier: draft.tier || "",
+      suggestedRefines: Array.isArray(draft.suggestedRefines) ? draft.suggestedRefines : [],
+      engine: engine === "real" ? "real" : "local",
+      inputForm: { ...form },
+      enabledL2: Array.isArray(enabledL2) ? [...enabledL2] : CASE_SITE_ARCHIVE.fields.map((f) => f.key),
+      status: "ready",
+      errorMessage: "",
+      savedCaseId: "",
+      versions: built.versions,
+      activeVersionId: built.activeVersionId,
+      manualEdited: false,
+    };
+  });
+
+  const ids = appendOrMergeCaseItems({
+    batchId: batch.id,
+    taskType: "create",
+    incomingItems,
+  });
+  state = { ...state, latestBatchId: batch.id };
+  emit();
+  return ids;
 }
 
 /** 停止指定批次（或全部运行中批次）剩余排队任务 */
@@ -1074,7 +1275,25 @@ export function appendCaseBatchItemRevision(
     ...state,
     items: state.items.map((it) => {
       if (it.id !== itemId) return it;
-      const prevVersions = Array.isArray(it.versions) ? it.versions : [];
+      let prevVersions = Array.isArray(it.versions) ? [...it.versions] : [];
+      if (prevVersions.length === 0) {
+        prevVersions = [
+          {
+            id: `cv1-base-${Date.now()}`,
+            label: "V1",
+            kind: "generate",
+            instruction: it.taskType === "optimize" ? "初次优化" : "初始版本",
+            title: it.draftTitle || it.title || "未命名案例",
+            summary: it.draftSummary || "",
+            body: it.draftBody || "",
+            canonicalBody: it.canonicalBody || it.draftBody || "",
+            layoutStyle: it.layoutStyle || "case_review",
+            themeColor: it.themeColor || "#2563eb",
+            keepImagesInPlain: it.keepImagesInPlain !== false,
+            suggestedRefines: it.suggestedRefines || [],
+          },
+        ];
+      }
       const aiCount = prevVersions.filter((v) => v.kind !== "original").length;
       const nextVer = {
         id: `cv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,

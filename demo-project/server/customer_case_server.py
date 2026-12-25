@@ -6,9 +6,9 @@ import asyncio
 import sys
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 DEMO_ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +26,11 @@ load_env_file(DEMO_ROOT / ".env.server")
 import agentscope  # noqa: E402
 from customer_case_agent.agent import AGENT_NAME  # noqa: E402
 from customer_case_agent.config import active_model  # noqa: E402
+from customer_case_agent.material_store import (  # noqa: E402
+    delete_stored_file,
+    get_stored_image_path,
+    parse_and_store_file,
+)
 from customer_case_agent.runner import analyze_material, run_case  # noqa: E402
 from customer_case_agent.tools import rerender_cached_case  # noqa: E402
 from customer_case_agent.trace_log import LOG_DIR, latest_seq, read_activity  # noqa: E402
@@ -45,6 +50,7 @@ class CaseRunRequest(BaseModel):
     form: dict = Field(default_factory=dict)
     source: dict | None = None
     extra: str = ""
+    fileIds: list[str] = Field(default_factory=list)
     enabledL2: list[str] = Field(default_factory=list)
     existingTitles: list[str] = Field(default_factory=list)
     instruction: str = ""
@@ -94,10 +100,42 @@ def trace_activity(trace_id: str, after: int = 0, peek: int = 0):
 
 
 class MaterialAnalyzeRequest(BaseModel):
+    traceId: str = ""
     rawText: str = ""
+    fileIds: list[str] = Field(default_factory=list)
     detectMulti: bool = True
     extractFields: bool = False
     categories: list[str] = Field(default_factory=list)
+
+
+@app.post("/api/customer-case/parse-files")
+async def parse_files(files: list[UploadFile] = File(...), includeText: bool = False):
+    """真实解析上传文档并暂存在后端，默认只返回轻量元数据（不把全文回填到前端输入框）。"""
+    from customer_case_agent.material_store import get_stored_file
+
+    parsed = []
+    for item in files[:10]:
+        raw = await item.read()
+        meta = await asyncio.to_thread(parse_and_store_file, item.filename or "untitled", raw)
+        if includeText:
+            rec = get_stored_file(meta["fileId"])
+            meta = {**meta, "text": (rec or {}).get("text", "")}
+        parsed.append(meta)
+    return JSONResponse({"ok": True, "files": parsed}, status_code=200)
+
+
+@app.delete("/api/customer-case/files/{file_id}")
+def delete_file(file_id: str):
+    removed = delete_stored_file(file_id)
+    return JSONResponse({"ok": True, "removed": removed, "fileId": file_id}, status_code=200)
+
+
+@app.get("/api/customer-case/uploads/{file_id}/{img_name}")
+def get_uploaded_image(file_id: str, img_name: str):
+    path = get_stored_image_path(file_id, img_name)
+    if path is None:
+        return JSONResponse({"ok": False, "error": "图片不存在"}, status_code=404)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.post("/api/customer-case/analyze-material")

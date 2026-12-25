@@ -1066,7 +1066,7 @@ export default function CaseBatchWorkbenchModal({
                         </div>
 
                         <div className="pdpb-canvas-tools">
-                          {isCurrentOptimize && (currentItem.versions || []).length > 1 && (
+                          {(currentItem.versions || []).length > 1 && (
                             <div className="pdp-version-list" role="tablist" aria-label="版本">
                               {currentItem.versions.map((ver) => (
                                 <button

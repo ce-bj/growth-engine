@@ -14,7 +14,6 @@ import CaseBatchWorkbenchModal from "./CaseBatchWorkbenchModal";
 import {
   getCaseBatchBoxSummary,
   getCaseBatchState,
-  startCaseBatchRun,
   subscribeCaseBatchState,
 } from "../caseBatchStore";
 import { AiSpark } from "./Icons";
@@ -565,16 +564,8 @@ export default function CustomerCaseList({
         entrySource={aiSource}
         onClose={() => setAiOpen(false)}
         onOpenCase={(id) => onOpen(id)}
-        onHandOffToBatch={
-          isV2
-            ? (bundle) => {
-                const { batchId } = startCaseBatchRun(bundle);
-                setBatchModal({ open: true, mode: "review", rows: [], focusItemId: "", focusBatchId: batchId });
-              }
-            : undefined
-        }
-        onStashed={isV2 ? () => setToast("已暂存至 AI 案例任务箱") : undefined}
-        onCommit={(draft, status) => {
+        onStashed={isV2 ? (msg) => setToast(msg || "已暂存至 AI 案例任务箱") : undefined}
+        onCommit={(draft, status, opts) => {
           if (status === "applied") return null;
           const saved = saveCase({
             name: draft.title,
@@ -589,12 +580,15 @@ export default function CustomerCaseList({
             status,
             visible: status === "published",
             publishedAt: status === "published" ? formatNow() : "",
+            aiTag: "",
           });
-          setToast(
-            status === "published"
-              ? "案例已发布上线，AI Ready 真实客户案例可统计"
-              : "案例已保存为草稿（草稿暂不计入 AI Ready 达标）",
-          );
+          if (!opts?.silent) {
+            setToast(
+              status === "published"
+                ? "案例已发布上线，AI Ready 真实客户案例可统计"
+                : "案例已保存为草稿（草稿暂不计入 AI Ready 达标）",
+            );
+          }
           return saved;
         }}
       />

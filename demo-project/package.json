@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "dev:server": "node server/chat-server.js",
+    "dev:case-agent": ".venv-case\\Scripts\\python.exe server/customer_case_server.py",
     "dev:full": "node scripts/dev-full.js",
     "dev:lan": "vite --host",
     "build": "vite build",

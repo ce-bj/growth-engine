@@ -256,8 +256,8 @@ class CaseTrace:
     def add_usage(self, usage: Any) -> dict[str, int] | None:
         if usage is None:
             return None
-        inp = int(getattr(usage, "input_tokens", 0) or 0)
-        out = int(getattr(usage, "output_tokens", 0) or 0)
+        inp = int(getattr(usage, "input_tokens", None) or getattr(usage, "prompt_tokens", 0) or 0)
+        out = int(getattr(usage, "output_tokens", None) or getattr(usage, "completion_tokens", 0) or 0)
         self.usage["inputTokens"] += inp
         self.usage["outputTokens"] += out
         self.usage["modelCalls"] += 1

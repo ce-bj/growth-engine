@@ -57,8 +57,8 @@ function replaceThemeInReviewHtml(html, themeColor) {
   if (!out) return "";
   // 把生成模板里的默认蓝色系令牌精准映射到选定网站主色
   out = out
-    .replace(/#3989ff/gi, pal.accent)
-    .replace(/#2563eb/gi, pal.accent)
+    .replace(/#3989ff/gi, pal.value)
+    .replace(/#2563eb/gi, pal.value)
     .replace(/#1d4ed8/gi, pal.ink)
     .replace(/#eff6ff/gi, pal.tint)
     .replace(/#dbeafe/gi, pal.border)
@@ -436,17 +436,17 @@ export const CASE_DEMO_PRESETS = [
   {
     id: "preset-multi",
     tag: "多案例汇总示例",
-    label: "填入包含 3 个项目的汇总资料（体验自动拆条与批量生成）",
+    label: "填入包含 3 个项目的汇总资料（体验结构化拆条与同窗批量生成）",
     form: {
       rawMaterial: [
-        "案例一：晋中地区煤炭外运主干道非现场治超项目",
+        "案例一：晋中煤炭外运通道非现场治超项目",
         "客户为华北某煤炭大县交通运输综合行政执法部门，2025年3月启动、6月完成竣工验收。客户原先靠人工上路拦检超限货车，夜间漏检多、大件运输许可核验慢。我方部署了12处不停车称重与抓拍站点，打通北斗动态终端和大件许可库，对28家重点源头矿企划定电子围栏。上线后历时90天验收，超限证据链自动核验平均耗时25秒/车。技术负责人评价：“系统把称重抓拍、大件许可和北斗轨迹打通到一个画面里，夜班取证和源头回查省力很多。”",
         "",
-        "案例二：华南沿海港区疏港公路管养项目",
-        "给华南某沿海港区公路管养中心做疏港公路路网运行监测和养护工单系统，解决重载集卡通行频繁、台风季路况排查慢的问题，已上线运行，把原有人工巡查和电话报送整合成线上工单闭环。",
+        "案例二：深圳盐田港疏港公路智慧管养项目",
+        "客户名称：深圳盐田港疏港公路管养有限公司。针对沿海港区重载集卡通行频繁、台风季路况排查慢与养护派单依赖电话沟通等痛点，交付智慧公路管养与运行监测平台，完成疏港主干道关键点位运行监测接入，把原有人工巡查和电话报送整合成线上工单闭环。项目上线后覆盖疏港主干道42公里，台风季异常路况工单派发响应缩短至15分钟内。",
         "",
-        "案例三：西南某省重点营运车辆联网联控项目",
-        "面向西南某省交通运输厅交付营运车辆联网联控平台，解决山区长下坡与夜间客货运车辆超速、疲劳驾驶人工抽查滞后问题，接入重点营运车辆实时定位、历史轨迹回查与分级预警闭环。",
+        "案例三：西南山区重点营运车辆联网联控项目",
+        "针对西南山区长下坡及夜间客货运车辆超速、疲劳驾驶人工抽查滞后的现场难题，交付营运车辆联网联控平台，完成重点营运车辆实时定位接入、历史轨迹回查与超速/疲劳分级预警闭环，目前已在区域主干线稳定投运。",
       ].join("\n"),
       industry: "",
       anonymityMode: "anonymous",
@@ -752,6 +752,7 @@ export function inferDeliveryProfile(text) {
 function inferIndustryLabel(text) {
   const rules = [
     [/煤炭|治超|超限|货运通道/, "货运通道治超"],
+    [/营运车辆|联网联控|客货运|长下坡/, "重点营运车辆监管"],
     [/港区|疏港|码头/, "港区公路管养"],
     [/农村路|四好农村路/, "农村公路管养"],
     [/冰雪|除雪|公路管养|路网/, "智慧公路管养"],
@@ -770,20 +771,58 @@ function inferCategory(text) {
   if (/路网|公路管养|养护|农村路|航道|隧道|桥梁/.test(text)) return "智慧路网";
   if (/通网|通信网/.test(text)) return "智慧通网";
   if (/全域|Omni/.test(text)) return "Omni-T全域交通";
-  if (/治超|超限|执法|出租|公交|货运|交通|煤炭/.test(text)) return "智慧交运";
+  if (/治超|超限|执法|出租|公交|货运|交通|煤炭|营运车辆|联网联控/.test(text)) return "智慧交运";
   return "";
 }
 
+/** 匿名模式下且原文未给脱敏称谓时，按地域与行业自动自创一个自然的脱敏客户名 */
+export function buildAutoAnonymousClientName(industry = "", rawText = "") {
+  const blob = `${industry || ""} ${rawText || ""}`;
+  const regionMatch = blob.match(/(华北|华东|华南|西南|西北|东北|华中|沿海|山区|长三角|珠三角|京津冀)/);
+  const region = regionMatch ? regionMatch[1] : "";
+  const prefix = region ? `${region}某` : "某区域";
+  if (/治超|超限|执法/.test(blob)) return `${prefix}交通运输综合执法部门`;
+  if (/营运车辆|联网联控|客货运/.test(blob)) return `${prefix}重点营运车辆监管部门`;
+  if (/港区|疏港|码头/.test(blob)) return `${prefix}沿海港区公路管养中心`;
+  if (/农村路|四好农村路/.test(blob)) return `${prefix}县交通运输管养单位`;
+  if (/公路管养|路网|养护|高速/.test(blob)) return `${prefix}公路事业发展与管养中心`;
+  if (/隧道|桥梁/.test(blob)) return `${prefix}桥隧工程运营管养单位`;
+  if (/航道|水运|船闸/.test(blob)) return `${prefix}航道事务管理中心`;
+  if (/公交|出租/.test(blob)) return `${prefix}城市公共交通运营集团`;
+  if (/水务|供水|排水/.test(blob)) return `${prefix}市政水务运营集团`;
+  const cleanInd = String(industry || "")
+    .replace(/项目|系统|平台|建设|工程/g, "")
+    .trim()
+    .slice(0, 10);
+  return cleanInd ? `${prefix}${cleanInd}客户单位` : "某区域行业客户单位";
+}
+
 function extractClientIdentity(text) {
-  const labeled = text.match(
-    /(?:客户(?:名称|全称)?|甲方|业主|使用单位)\s*[:：]\s*([^\n，。；;]{2,40})/,
+  const source = String(text || "");
+  const labeled = source.match(
+    /(?:客户(?:名称|全称)?|甲方|业主|使用单位)\s*(?:[:：]|为|是)\s*([^\n，。；;]{2,40})/,
   );
-  const anon = text.match(
-    /[\u4e00-\u9fff]{0,8}某[\u4e00-\u9fff]{2,28}(?:部门|中心|局|公司|单位|集团|大队)/,
+  const anon = source.match(
+    /[\u4e00-\u9fff]{0,8}某[\u4e00-\u9fff]{2,28}(?:部门|中心|局|厅|公司|单位|集团|大队)/,
   );
-  const raw = (labeled?.[1] || anon?.[0] || "")
-    .replace(/^(?:客户(?:为|是)|给|为|面向)/, "")
+  const publicEntity = source.match(
+    /(?:^|[，。；;\s：:给为向])([\u4e00-\u9fff]{2,20}(?:有限责任公司|股份有限公司|有限公司|集团有限公司|交通运输厅|交通运输局|公路事业发展中心|港务集团|管养中心|医院))/,
+  );
+
+  let raw = "";
+  if (labeled?.[1]) {
+    raw = labeled[1];
+  } else if (publicEntity?.[1] && !/某/.test(publicEntity[1])) {
+    raw = publicEntity[1];
+  } else if (anon?.[0]) {
+    raw = anon[0];
+  }
+
+  raw = String(raw || "")
+    .replace(/^(?:客户(?:名称|全称)?|甲方|业主|使用单位)\s*(?:[:：]|为|是)?/, "")
+    .replace(/^(?:给|为|面向)/, "")
     .trim();
+
   if (!raw || /中交智运/.test(raw)) return { anonymityMode: "", customerDisplayName: "" };
   return {
     anonymityMode: /某|匿名|脱敏/.test(raw) ? "anonymous" : "public",
@@ -792,13 +831,33 @@ function extractClientIdentity(text) {
 }
 
 function extractOutcomeText(lines, text) {
-  const metricLines = lines.filter(
-    (line) =>
-      /\d/.test(line) &&
-      /处|家|天|秒|%|个|台|套|公里|座|提升|下降|验收|周期|耗时/.test(line),
-  );
-  const quotes = text.match(/[“"][^”"]{6,120}[”"][^。\n]{0,24}/g) || [];
-  return [...metricLines, ...quotes].slice(0, 6).join("\n");
+  const metricLines = lines.filter((line) => {
+    if (!/\d/.test(line)) return false;
+    if (/^案例[一二三四五六七八九十\d]|^\d{4}年\d{1,2}月启动/.test(line)) return false;
+    if (/^(?:客户(?:名称|全称)?|甲方|业主)(?:[:：]|为|是)/.test(line)) return false;
+    // 以“我方部署/交付/完成”开头的纯实施动作句归入核心交付内容，除非显式含上线成效词
+    if (
+      /^(?:我方|我们)?(?:部署|交付|实施|建设|搭建|配置)/.test(line) &&
+      !/上线后|投运后|历时|耗时|缩短|提升|下降|降低|减少|节省|平均|达标/.test(line)
+    ) {
+      return false;
+    }
+    return /上线后|投运后|历时|耗时|缩短|提升|下降|降低|减少|节省|平均|覆盖|验收|周期|%|％|秒|分钟|小时|天|处|家|公里|座|台|套/.test(
+      line,
+    );
+  });
+  const quotes =
+    text.match(
+      /(?:[^\n。；;]{0,14}(?:评价|反馈|表示|称)[：:]\s*)?[“"][^”"]{6,120}[”"](?:\s*(?:——|--|—)\s*[^\n。；;]{2,28})?/g,
+    ) || [];
+  const merged = [];
+  [...metricLines, ...quotes].forEach((seg) => {
+    const clean = String(seg || "").trim();
+    if (!clean) return;
+    if (merged.some((item) => item.includes(clean) || clean.includes(item))) return;
+    merged.push(clean);
+  });
+  return merged.slice(0, 6).join("\n");
 }
 
 function detectOutputLanguage(text) {
@@ -878,29 +937,41 @@ export function detectMultiCases(rawText) {
 /** 从聊天记录 / 导入文档抽出可回填的表单字段。抽不到的键留空，不覆盖用户已有选择。 */
 export function extractCaseFields(rawText) {
   const text = String(rawText || "").trim();
-  const lines = splitMaterialLines(text);
-  const outcomes = extractOutcomeText(lines, text);
-  const outcomeSet = new Set(outcomes.split("\n").filter(Boolean));
+  const rawLines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const firstLineTitle = (rawLines[0] || "")
+    .replace(/^【?\s*(?:案例|项目|客户案例)\s*[一二三四五六七八九十\d]+\s*[】：:、.\- ]*/, "")
+    .replace(/^(?:[（(]?\d+[）)]|[一二三四五六七八九十]+)[、.．]\s*/, "")
+    .trim();
+  const bodyForExtract =
+    rawLines.length > 1 && /^【?\s*(?:案例|项目|客户案例)\s*[一二三四五六七八九十\d]+/.test(rawLines[0])
+      ? rawLines.slice(1).join("\n")
+      : text;
+
+  const lines = splitMaterialLines(bodyForExtract);
+  const outcomes = extractOutcomeText(lines, bodyForExtract);
+  const outcomeParts = outcomes.split("\n").filter(Boolean);
   const challengeLines = lines.filter((line) => {
-    if (outcomeSet.has(line)) return false;
-    if ([...outcomeSet].some((item) => item && line.includes(item))) return false;
-    if (/^(客户评价|客户原话|客户反馈)/.test(line)) return false;
-    if (/^(客户(?:名称|全称)?|甲方|业主|使用单位)\s*[:：]/.test(line)) return false;
+    if (outcomeParts.some((item) => item && (line.includes(item) || item.includes(line)))) return false;
+    if (/^(客户评价|客户原话|客户反馈|技术负责人评价|负责人评价)/.test(line)) return false;
+    if (/^[“"]/.test(line)) return false;
+    if (/^(客户(?:名称|全称)?|甲方|业主|使用单位)\s*[:：]\s*[^\n，。；;]{2,40}$/.test(line)) return false;
     return true;
   });
   const challengeSource = (challengeLines.length ? challengeLines : lines).join("。");
   const challenge = challengeSource.length > 600 ? `${challengeSource.slice(0, 600)}` : challengeSource;
-  const identity = extractClientIdentity(text);
+  const identity = extractClientIdentity(bodyForExtract);
   const products = resolveProducts({
     industry: "",
-    challenge: text,
-    rawMaterial: text,
+    challenge: bodyForExtract,
+    rawMaterial: bodyForExtract,
     productIds: [],
     autoMatch: true,
   });
   const category = inferCategory(text);
+  const industry = inferIndustryLabel(text);
   return {
-    industry: inferIndustryLabel(text),
+    title: firstLineTitle && firstLineTitle.length <= 36 ? firstLineTitle : "",
+    industry,
     anonymityMode: identity.anonymityMode,
     customerDisplayName: identity.customerDisplayName,
     challenge,

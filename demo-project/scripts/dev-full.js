@@ -41,6 +41,9 @@ const serverEnv = loadEnvFile(path.join(projectRoot, ".env.server"));
 const bundledVenvPython = isWin
   ? path.join(projectRoot, ".venv", "Scripts", "python.exe")
   : path.join(projectRoot, ".venv", "bin", "python");
+const caseVenvPython = isWin
+  ? path.join(projectRoot, ".venv-case", "Scripts", "python.exe")
+  : path.join(projectRoot, ".venv-case", "bin", "python");
 const agentscopeVenvPython = isWin
   ? path.join(outputsRoot, "agentscope", ".venv", "Scripts", "python.exe")
   : path.join(outputsRoot, "agentscope", ".venv", "bin", "python");
@@ -49,6 +52,7 @@ const pythonBin = existsSync(bundledVenvPython)
   : existsSync(agentscopeVenvPython)
     ? agentscopeVenvPython
     : "python";
+const casePythonBin = existsSync(caseVenvPython) ? caseVenvPython : pythonBin;
 
 function run(name, command, args, extraEnv = {}, cwd = projectRoot) {
   const child = spawn(command, args, {
@@ -82,6 +86,9 @@ function run(name, command, args, extraEnv = {}, cwd = projectRoot) {
 }
 
 const usePythonAgent = Boolean(serverEnv.AGENT_PYTHON_URL);
+const hasCaseAgentServer = existsSync(
+  path.join(projectRoot, "server", "customer_case_server.py"),
+);
 
 const growthEngineRoot = path.resolve(outputsRoot, "growth-engine");
 const marketingFrontendRoot = path.resolve(outputsRoot, "marketing-frontend");
@@ -90,6 +97,9 @@ const startMarketingFrontend = existsSync(path.join(marketingFrontendRoot, "pack
 const children = [
   ...(usePythonAgent
     ? [run("agent-bridge", pythonBin, ["server/agent-bridge/bridge.py"])]
+    : []),
+  ...(hasCaseAgentServer
+    ? [run("customer-case-agent", casePythonBin, ["server/customer_case_server.py"])]
     : []),
   run("chat-server", "node", ["server/chat-server.js"]),
   run("vite", "npm", ["run", "dev"]),
@@ -126,6 +136,9 @@ console.log(
   `Agent module: ${serverEnv.PYTHON_AGENT_MODULE || "ai_ops_assistant"}`,
 );
 console.log("增长工作台原型: http://127.0.0.1:5176/");
+if (hasCaseAgentServer) {
+  console.log("客户案例 Agent 与文档解析服务: http://127.0.0.1:8791/health");
+}
 console.log(
   startMarketingFrontend
     ? "智能营销页智能体: http://127.0.0.1:5186/"
